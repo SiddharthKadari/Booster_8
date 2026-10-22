@@ -1,1 +1,75 @@
 # Booster_8
+
+CS 498 RTU final project, team 8: Booster K1 humanoid. This repo holds the
+whole pipeline: train in simulation on NCSA Delta/DeltaAI, check in MuJoCo,
+and deploy on the real K1 in the lab. It replaces the course repo
+(cs498-booster-track) for all remaining work.
+
+## Quickstart
+
+```bash
+git clone git@github.com:SiddharthKadari/Booster_8.git && cd Booster_8
+curl -LsSf https://astral.sh/uv/install.sh | sh                # once per machine, then restart the shell
+uv sync --project vendor/booster_mjlab --locked --no-dev       # once per machine (several minutes)
+
+./b8 check                                                     # tasks register, deploy contract holds
+./b8 sim checkpoints/hw3_ckpt2_tall.onnx --video videos/walk.mp4   # walk forward at 0.3 m/s in MuJoCo -> PASS
+```
+
+Then, depending on what you're doing:
+
+| Goal | Read |
+|---|---|
+| Set up the cluster or your laptop | [docs/setup.md](docs/setup.md) |
+| Train, resume, play back, promote a policy | [docs/training.md](docs/training.md) |
+| Run the walk-forward example on the robot | [deploy/README.md](deploy/README.md) |
+| What the policy observes, rewards, randomization | [docs/MDP.md](docs/MDP.md) |
+
+## The walk-forward example
+
+`booster8_walk_forward` is a [booster_deploy](https://github.com/BoosterRobotics/booster_deploy)
+task that runs a trained ONNX policy on the K1 with a fixed command: stand 1 s,
+ramp to 0.3 m/s, walk 5 s, stop. It's the smallest end-to-end deployment:
+the same policy code (`deploy/booster8_deploy/k1_policy.py`) runs in `./b8 sim`
+and on the robot. Lab steps are in [deploy/README.md](deploy/README.md).
+
+## Layout
+
+```
+b8                        wrapper: runs everything in the pinned env (./b8 list|check|train|play|export|sim|python ...)
+run.py                    train / play / list / check launcher
+booster8/                 OUR training tasks; edit env_cfg.py (rewards, commands, ...)
+  __init__.py               registers Booster8-K1-Walk
+  env_cfg.py                starts from the upstream Flat K1 config
+  check.py                  ./b8 check: registry + deployment contract
+deploy/
+  booster8_deploy/          booster_deploy task (symlink into booster_deploy/tasks/ on the lab machine)
+    k1_policy.py              ONNX policy core shared by sim and robot (numpy + onnxruntime)
+  sim_walk_forward.py       ./b8 sim: MuJoCo check of a policy at a fixed forward speed
+checkpoints/              deployable .onnx policies (+ README with what each one is)
+scripts/                  sbatch templates (DeltaAI/Delta), job/usage helpers, export_onnx.py
+docs/                     setup, training, MDP reference
+vendor/booster_mjlab/     pinned K1 simulator + PPO (from the course repo; do not edit; see PROVENANCE.md)
+logs/                     training output (git-ignored)
+```
+
+## Team workflow
+
+- `main` holds working, documented code. **Don't commit directly to `main`.**
+- Work on your own branch: `git switch -c <name>/<topic>` (e.g. `sid/kick-task`),
+  push it, and open a PR into `main`. Pull `main` often.
+- Before a PR: `./b8 check` passes; any new policy in `checkpoints/` passes
+  `./b8 sim` and has a row in `checkpoints/README.md`.
+- Never commit `logs/`, `.pt` files or W&B folders (they're ignored). Promote
+  policies as `.onnx` into `checkpoints/`.
+- Keep the repo **private**: `vendor/booster_mjlab` has no upstream license (see
+  its PROVENANCE.md), and course rules forbid public solutions. The MIT
+  `LICENSE` covers the team's own code only.
+
+## Where things came from
+
+From [parasollab/cs498-booster-track](https://github.com/parasollab/cs498-booster-track)
+(`course/`): `vendor/booster_mjlab` (unchanged), the cluster scripts, the
+launcher (`hw3/run.py`), the MDP inventory (`hw3/MDP.md`) and parts of the docs.
+HW0/HW2 cartpole code and the HW3 reward stubs were left behind: the project
+trains on the fully implemented upstream baseline instead.

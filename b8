@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Run a command in the pinned booster_mjlab environment, from the repo root.
+#
+#   ./b8 list | check | train <Task> ... | play <Task> ...   -> run.py
+#   ./b8 export ... | sim ...                                -> scripts/export_onnx.py, deploy/sim_walk_forward.py
+#   ./b8 python <script> ...  /  ./b8 wandb login            -> anything else, inside the env
+#
+# The environment is vendor/booster_mjlab/.venv, built from its uv.lock
+# (verified on DeltaAI). Never edit that lock; `uv sync` once per machine.
+set -euo pipefail
+cd "$(dirname "$0")"
+unset VIRTUAL_ENV  # an activated conda/venv only makes uv print a warning
+UV=(uv run --project vendor/booster_mjlab --locked --no-dev)
+# onnxruntime is only needed off-cluster (sim checks); overlay it instead of re-locking.
+ORT=(--with onnxruntime)
+
+case "${1:-}" in
+  list|check|train|play) exec "${UV[@]}" python run.py "$@" ;;
+  export) shift; exec "${UV[@]}" "${ORT[@]}" python scripts/export_onnx.py "$@" ;;
+  sim) shift; exec "${UV[@]}" "${ORT[@]}" python deploy/sim_walk_forward.py "$@" ;;
+  "") sed -n '2,9p' "$0"; exit 1 ;;
+  *) exec "${UV[@]}" "${ORT[@]}" "$@" ;;
+esac

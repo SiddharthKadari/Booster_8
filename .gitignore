@@ -218,3 +218,17 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- Booster_8 ---
+# logs/ must exist in a fresh clone: Slurm opens the sbatch --output file itself
+# and fails rather than create the directory. Track the folder, ignore its contents.
+logs/**
+!logs/
+!logs/.gitkeep
+wandb/
+outputs/
+videos/
+# Training checkpoints stay in logs/ or W&B; deployable policies go in checkpoints/*.onnx.
+*.pt
+.DS_Store
+MUJOCO_LOG.TXT
