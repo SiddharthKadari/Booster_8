@@ -1,0 +1,128 @@
+"""Run YOLO detection on an image, a folder of images, a video file or a webcam.
+
+    b8-detect photo.jpg --classes person --save out/
+    b8-detect frames/ --json out/detections.jsonl
+    b8-detect walk.mp4 --model yolov8n.pt --device cuda --save out/
+    b8-detect 0 --show                     # webcam index 0, live window (q quits)
+
+Prints one line per frame (name, count, detections); --json also writes one
+JSON object per frame: {"frame": ..., "detections": [Detection.to_dict(), ...]}.
+"""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from booster8_perception.detector import DEFAULT_MODEL, Detector, draw_detections
+
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(prog="b8-detect", description=__doc__.split("\n")[0])
+    p.add_argument("source", help="image file, folder of images, video file, or webcam index (e.g. 0)")
+    p.add_argument("--model", default=DEFAULT_MODEL, help=f"YOLOv8/YOLO11 weights or model name (default {DEFAULT_MODEL})")
+    p.add_argument("--conf", type=float, default=0.25, help="confidence threshold (default 0.25)")
+    p.add_argument("--imgsz", type=int, default=640, help="inference image size (default 640)")
+    p.add_argument("--device", default=None, help="cpu, cuda, cuda:0, ... (default: Ultralytics picks)")
+    p.add_argument("--classes", nargs="+", default=None, help="keep only these classes, by name or id (e.g. person)")
+    p.add_argument("--save", type=Path, default=None, help="folder for annotated images / video")
+    p.add_argument("--json", type=Path, default=None, help="write detections as JSON lines to this file")
+    p.add_argument("--show", action="store_true", help="show annotated frames in a window (q quits)")
+    p.add_argument("--quiet", action="store_true", help="don't print detections")
+    return p.parse_args(argv)
+
+
+def iter_frames(source):
+    """Yield (name, frame_bgr, fps_or_None, is_stream) for an image, folder, video or webcam."""
+    import cv2
+
+    path = Path(source)
+    if source.isdigit() and not path.exists():
+        yield from _iter_capture(cv2.VideoCapture(int(source)), f"webcam{source}")
+        return
+    if not path.exists():
+        raise FileNotFoundError(source)
+    if path.is_dir():
+        files = sorted(f for f in path.iterdir() if f.suffix.lower() in IMAGE_SUFFIXES)
+        if not files:
+            raise FileNotFoundError(f"no images in {path}")
+    elif path.suffix.lower() in IMAGE_SUFFIXES:
+        files = [path]
+    else:
+        yield from _iter_capture(cv2.VideoCapture(str(path)), path.stem)
+        return
+    for f in files:
+        frame = cv2.imread(str(f))
+        if frame is None:
+            print(f"skipping unreadable image {f}", file=sys.stderr)
+            continue
+        yield f.name, frame, None, False
+
+
+def _iter_capture(cap, stem):
+    import cv2
+
+    if not cap.isOpened():
+        raise RuntimeError(f"could not open {stem}")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    i = 0
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            yield f"{stem}_{i:06d}", frame, fps, True
+            i += 1
+    finally:
+        cap.release()
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    import cv2
+
+    detector = Detector(args.model, conf=args.conf, imgsz=args.imgsz, device=args.device, classes=args.classes)
+    if args.save:
+        args.save.mkdir(parents=True, exist_ok=True)
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+    json_file = open(args.json, "w") if args.json else None
+    writer = None
+    try:
+        for name, frame, fps, is_stream in iter_frames(args.source):
+            detections = detector.detect(frame)
+            if not args.quiet:
+                summary = ", ".join(f"{d.class_name} {d.confidence:.2f} [{', '.join(f'{v:.0f}' for v in d.xyxy)}]" for d in detections)
+                print(f"{name}: {len(detections)} detection(s){': ' + summary if summary else ''}")
+            if json_file:
+                json_file.write(json.dumps({"frame": name, "detections": [d.to_dict() for d in detections]}) + "\n")
+            if args.save or args.show:
+                annotated = draw_detections(frame, detections)
+            if args.save:
+                if is_stream:
+                    if writer is None:
+                        out = args.save / (name.rsplit("_", 1)[0] + "_detect.mp4")
+                        h, w = annotated.shape[:2]
+                        writer = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+                    writer.write(annotated)
+                else:
+                    cv2.imwrite(str(args.save / name), annotated)
+            if args.show:
+                cv2.imshow("b8-detect", annotated)
+                if cv2.waitKey(0 if not is_stream else 1) & 0xFF == ord("q"):
+                    break
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if writer is not None:
+            writer.release()
+        if json_file:
+            json_file.close()
+        if args.show:
+            cv2.destroyAllWindows()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

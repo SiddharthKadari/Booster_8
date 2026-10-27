@@ -232,3 +232,5 @@ videos/
 *.pt
 .DS_Store
 MUJOCO_LOG.TXT
+# perception/: YOLO weights (*.pt above) and Ultralytics run folders.
+runs/
