@@ -60,7 +60,6 @@ booster_deploy and the walking policy.
 scp perception/robot/head_cam_relay.py <user>@<robot-ip>:~
 # on the robot, pick one source:
 python3 head_cam_relay.py --source boosteros                       # SDK get_image(camera_id="head", img_type="rgb")
-python3 head_cam_relay.py --source boosteros --subscribe           # SDK subscribe_image() callbacks instead of polling
 python3 head_cam_relay.py --source ros2 --topic /boostercamera/head/rgb   # sensor_msgs/Image (no cv_bridge needed)
 python3 head_cam_relay.py --source ros2 --topic <...>/compressed   # sensor_msgs/CompressedImage (auto from name, or --msg-type)
 # on the laptop:

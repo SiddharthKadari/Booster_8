@@ -123,24 +123,16 @@ def _sdk_image_to_array(img):
     return np.asarray(img)
 
 
-def run_boosteros(camera, sink, stop, subscribe=False):
-    """Booster SDK: poll get_image(), or with subscribe=True use subscribe_image() callbacks."""
+def run_boosteros(camera, sink, stop):
+    """Booster SDK: poll get_image(camera_id=camera, img_type="rgb")."""
     from boosteros import BoosterRobot  # lazy: only needed for this source
 
     robot = BoosterRobot()  # the only instance; used for images only
-    if subscribe:
-        def on_image(img):
-            if sink.ready():
-                sink.push(_sdk_image_to_array(img), rgb=True)
-
-        robot.subscribe_image(on_image, queue_size=1, overflow="drop_oldest")
-        stop.wait()
-        return
     while not stop.is_set():
         if not sink.ready():
             time.sleep(0.002)
-            continue
-        sink.push(_sdk_image_to_array(robot.get_image(camera_id=camera, img_type="rgb")), rgb=True)
+        elif not sink.push(_sdk_image_to_array(robot.get_image(camera_id=camera, img_type="rgb")), rgb=True):
+            stop.wait(max(sink.min_dt, 0.005))
 
 
 def ros_image_to_array(msg):
@@ -246,7 +238,6 @@ def parse_args(argv=None):
     p.add_argument("--source", default="boosteros",
                    help="boosteros, ros2, or (off-robot test) a webcam index / video file (default boosteros)")
     p.add_argument("--camera", default="head", help="boosteros camera_id (default head)")
-    p.add_argument("--subscribe", action="store_true", help="boosteros: use subscribe_image() instead of polling get_image()")
     p.add_argument("--topic", default="/boostercamera/head/rgb", help="ros2 image topic (default /boostercamera/head/rgb)")
     p.add_argument("--msg-type", choices=["auto", "image", "compressed"], default="auto",
                    help="ros2 message type; auto = CompressedImage if the topic name contains 'compressed'")
@@ -265,7 +256,7 @@ def main(argv=None):
     latest, stop = LatestFrame(), threading.Event()
     sink = FrameSink(latest, args.width, args.height, args.quality, args.fps, args.swap_rb)
     if args.source == "boosteros":
-        target, src_args = run_boosteros, (args.camera, sink, stop, args.subscribe)
+        target, src_args = run_boosteros, (args.camera, sink, stop)
     elif args.source == "ros2":
         target, src_args = run_ros2, (args.topic, sink, stop, args.msg_type)
     else:

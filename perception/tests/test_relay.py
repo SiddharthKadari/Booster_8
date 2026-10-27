@@ -1,5 +1,6 @@
 """Head-camera relay tests: fake frames, localhost server; no robot, boosteros or rclpy."""
 import importlib.util
+import sys
 import threading
 import time
 import urllib.error
@@ -73,6 +74,29 @@ def test_ros_image_to_array_handles_step_padding_and_encodings():
     assert not is_rgb and frame.shape == (h, w, 3)
     with pytest.raises(ValueError):
         relay.ros_image_to_array(SimpleNamespace(encoding="16UC1", height=1, width=1, step=2, data=b"\0\0"))
+
+
+def test_boosteros_polls_head_camera_and_backs_off_without_frames(monkeypatch):
+    calls = []
+
+    class FakeRobot:
+        def get_image(self, camera_id, img_type):
+            calls.append((camera_id, img_type))
+            return red_rgb(48, 64) if len(calls) == 3 else None
+
+    monkeypatch.setitem(sys.modules, "boosteros", SimpleNamespace(BoosterRobot=FakeRobot))
+    latest, stop = relay.LatestFrame(), threading.Event()
+    sink = relay.FrameSink(latest, fps=20.0)
+    t = threading.Thread(target=relay.run_boosteros, args=("head", sink, stop), daemon=True)
+    t.start()
+    seq, jpeg = latest.get(0, timeout=5)
+    time.sleep(0.3)
+    stop.set()
+    t.join(timeout=5)
+    assert not t.is_alive()
+    assert seq == 1 and decode(jpeg).shape == (48, 64, 3)
+    assert set(calls) == {("head", "rgb")}
+    assert len(calls) < 30  # None from get_image waits ~1/fps instead of spinning
 
 
 @pytest.fixture
