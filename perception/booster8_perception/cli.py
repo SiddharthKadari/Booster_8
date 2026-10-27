@@ -13,6 +13,7 @@ import argparse
 import json
 import re
 import sys
+import threading
 from pathlib import Path
 
 from booster8_perception.detector import DEFAULT_MODEL, Detector, draw_detections
@@ -42,7 +43,7 @@ def iter_frames(source):
     import cv2
 
     if STREAM_URL.match(source):
-        yield from _iter_capture(cv2.VideoCapture(source), "stream")
+        yield from _iter_capture(_NewestFrameCapture(cv2.VideoCapture(source)), "stream")
         return
     path = Path(source)
     if source.isdigit() and not path.exists():
@@ -83,6 +84,46 @@ def _iter_capture(cap, stem):
             i += 1
     finally:
         cap.release()
+
+
+class _NewestFrameCapture:
+    """VideoCapture wrapper for live streams: a background thread keeps reading and
+    read() returns only the newest frame, so slow detection skips frames instead of
+    falling further and further behind (socket buffers would otherwise queue them)."""
+
+    def __init__(self, cap):
+        self.cap, self.isOpened, self.get = cap, cap.isOpened, cap.get
+        self._cond = threading.Condition()
+        self._frame, self._ended, self._stop, self._thread = None, False, False, None
+
+    def _grab(self):
+        try:
+            while not self._stop:
+                ok, frame = self.cap.read()
+                if not ok:
+                    break
+                with self._cond:
+                    self._frame = frame
+                    self._cond.notify()
+        finally:
+            self.cap.release()
+            with self._cond:
+                self._ended = True
+                self._cond.notify()
+
+    def read(self):
+        if self._thread is None:  # started lazily so isOpened()/get() never race the reader
+            self._thread = threading.Thread(target=self._grab, daemon=True)
+            self._thread.start()
+        with self._cond:
+            self._cond.wait_for(lambda: self._frame is not None or self._ended)
+            frame, self._frame = self._frame, None
+        return frame is not None, frame
+
+    def release(self):
+        self._stop = True  # the reader thread releases the capture when it exits
+        if self._thread is None:
+            self.cap.release()
 
 
 def main(argv=None):

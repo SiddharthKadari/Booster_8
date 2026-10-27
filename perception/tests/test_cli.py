@@ -38,7 +38,7 @@ def test_iter_frames_stream_url_opens_live_capture(monkeypatch, url):
 
         def read(self):
             self.left -= 1
-            return self.left >= 0, np.zeros((4, 4, 3), dtype=np.uint8)
+            return self.left >= 0, np.full((4, 4, 3), max(self.left, 0), dtype=np.uint8)
 
         def release(self):
             pass
@@ -46,7 +46,9 @@ def test_iter_frames_stream_url_opens_live_capture(monkeypatch, url):
     monkeypatch.setattr(cv2, "VideoCapture", FakeCapture)
     frames = list(iter_frames(url))
     assert opened == [url]  # the URL string itself, not a Path or int
-    assert [f[0] for f in frames] == ["stream_000000", "stream_000001"]
+    # live stream: only the newest frame is kept, so a frame read before the consumer asked may be skipped
+    assert [f[0] for f in frames] == [f"stream_{i:06d}" for i in range(len(frames))] and 1 <= len(frames) <= 2
+    assert frames[-1][1][0, 0, 0] == 0  # the last frame the capture produced
     assert all(f[2] == 15.0 and f[3] for f in frames)
 
 

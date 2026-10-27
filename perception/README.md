@@ -50,6 +50,8 @@ service publishes it as ROS 2 images. Raw frames over Wi-Fi (~27 MB/s) are too
 fragile, so `robot/head_cam_relay.py` runs **on the robot**, downscales frames to
 fit 640x480, JPEG-encodes them (quality 70, max 15 fps, newest frame only, so
 no lag builds up) and serves an MJPEG stream that `b8-detect` opens by URL.
+`b8-detect` reads a stream URL on a background thread and runs detection on the
+newest frame, so a laptop slower than `--fps` skips frames instead of lagging.
 
 It is a single file that needs only OpenCV + numpy plus the library of the
 source you pick (no ultralytics/torch). It only reads images: no motion, mode,

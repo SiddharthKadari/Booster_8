@@ -10,7 +10,8 @@ Endpoints: /stream.mjpg (multipart/x-mixed-replace), /snapshot.jpg, / (index).
 
 Frames are downscaled to fit --width x --height (aspect kept, never upscaled),
 JPEG-encoded at most --fps times a second, and only the newest frame is kept, so
-a slow viewer skips frames instead of building up lag. Needs OpenCV + numpy, plus
+a viewer on a slow network skips frames instead of building up lag (b8-detect
+also keeps only the newest frame it has received). Needs OpenCV + numpy, plus
 `boosteros` or `rclpy` only for the source you pick (imported lazily).
 
 Read-only: it only reads images. It never calls a motion, mode, joint or
@@ -18,6 +19,7 @@ velocity API and creates at most one BoosterRobot, so it can run alongside
 booster_deploy and the walking policy.
 """
 import argparse
+import socket
 import sys
 import threading
 import time
@@ -27,6 +29,7 @@ import cv2
 import numpy as np
 
 BOUNDARY = "b8frame"
+STREAM_SNDBUF = 64 * 1024  # bytes; about two 640x480 JPEGs
 
 
 class LatestFrame:
@@ -203,6 +206,10 @@ def make_handler(latest, frame_timeout=5.0):
             self.wfile.write(body)
 
         def _stream(self):
+            # Small send buffer: a slow viewer blocks the write below, and the next
+            # get() then skips straight to the newest frame instead of the kernel
+            # queueing megabytes of old frames for it.
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, STREAM_SNDBUF)
             self.send_response(200)
             self.send_header("Content-Type", f"multipart/x-mixed-replace; boundary={BOUNDARY}")
             self.send_header("Cache-Control", "no-store")
