@@ -47,11 +47,15 @@ def resolve_classes(classes, names):
     """Class filter given as names and/or ids -> sorted list of ids, or None for all classes."""
     if not classes:
         return None
-    by_name = {name: i for i, name in _names_list(names).items()}
+    names = _names_list(names)
+    by_name = {name: i for i, name in names.items()}
     ids = set()
     for c in classes:
         if isinstance(c, (int, np.integer)) or (isinstance(c, str) and c.isdigit()):
-            ids.add(int(c))
+            c = int(c)
+            if c not in names:
+                raise ValueError(f"unknown class id {c}; model class ids are {min(names)}-{max(names)}")
+            ids.add(c)
         elif c in by_name:
             ids.add(by_name[c])
         else:

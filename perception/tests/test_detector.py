@@ -86,6 +86,10 @@ def test_resolve_classes():
     assert resolve_classes(["car", "0", 1], NAMES) == [0, 1, 2]
     with pytest.raises(ValueError, match="unknown class"):
         resolve_classes(["dog"], NAMES)
+    with pytest.raises(ValueError, match="unknown class id 5"):
+        resolve_classes([5], NAMES)
+    with pytest.raises(ValueError, match="unknown class id 3"):
+        resolve_classes(["person", "3"], NAMES)
 
 
 def test_detector_filters_and_passes_options():
