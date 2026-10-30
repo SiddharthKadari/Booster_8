@@ -1,26 +1,31 @@
-"""Run YOLO detection on an image, a folder of images, a video file or a webcam.
+"""Run YOLO detection on an image, a folder of images, a video file, a webcam or a stream URL.
 
     b8-detect photo.jpg --classes person --save out/
     b8-detect frames/ --json out/detections.jsonl
     b8-detect walk.mp4 --model yolov8n.pt --device cuda --save out/
     b8-detect 0 --show                     # webcam index 0, live window (q quits)
+    b8-detect http://192.168.10.102:8080/stream.mjpg --show   # robot head-camera relay
 
 Prints one line per frame (name, count, detections); --json also writes one
 JSON object per frame: {"frame": ..., "detections": [Detection.to_dict(), ...]}.
 """
 import argparse
 import json
+import re
 import sys
+import threading
 from pathlib import Path
 
 from booster8_perception.detector import DEFAULT_MODEL, Detector, draw_detections
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
+STREAM_URL = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)  # http://, https://, rtsp://, udp://, ...
 
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(prog="b8-detect", description=__doc__.split("\n")[0])
-    p.add_argument("source", help="image file, folder of images, video file, or webcam index (e.g. 0)")
+    p.add_argument("source", help="image file, folder of images, video file, webcam index (e.g. 0), "
+                   "or stream URL (e.g. http://<robot-ip>:8080/stream.mjpg, rtsp://...)")
     p.add_argument("--model", default=DEFAULT_MODEL, help=f"YOLOv8/YOLO11 weights or model name (default {DEFAULT_MODEL})")
     p.add_argument("--conf", type=float, default=0.25, help="confidence threshold (default 0.25)")
     p.add_argument("--imgsz", type=int, default=640, help="inference image size (default 640)")
@@ -34,9 +39,12 @@ def parse_args(argv=None):
 
 
 def iter_frames(source):
-    """Yield (name, frame_bgr, fps_or_None, is_stream) for an image, folder, video or webcam."""
+    """Yield (name, frame_bgr, fps_or_None, is_stream) for an image, folder, video, webcam or stream URL."""
     import cv2
 
+    if STREAM_URL.match(source):
+        yield from _iter_capture(_NewestFrameCapture(cv2.VideoCapture(source)), "stream")
+        return
     path = Path(source)
     if source.isdigit() and not path.exists():
         yield from _iter_capture(cv2.VideoCapture(int(source)), f"webcam{source}")
@@ -76,6 +84,46 @@ def _iter_capture(cap, stem):
             i += 1
     finally:
         cap.release()
+
+
+class _NewestFrameCapture:
+    """VideoCapture wrapper for live streams: a background thread keeps reading and
+    read() returns only the newest frame, so slow detection skips frames instead of
+    falling further and further behind (socket buffers would otherwise queue them)."""
+
+    def __init__(self, cap):
+        self.cap, self.isOpened, self.get = cap, cap.isOpened, cap.get
+        self._cond = threading.Condition()
+        self._frame, self._ended, self._stop, self._thread = None, False, False, None
+
+    def _grab(self):
+        try:
+            while not self._stop:
+                ok, frame = self.cap.read()
+                if not ok:
+                    break
+                with self._cond:
+                    self._frame = frame
+                    self._cond.notify()
+        finally:
+            self.cap.release()
+            with self._cond:
+                self._ended = True
+                self._cond.notify()
+
+    def read(self):
+        if self._thread is None:  # started lazily so isOpened()/get() never race the reader
+            self._thread = threading.Thread(target=self._grab, daemon=True)
+            self._thread.start()
+        with self._cond:
+            self._cond.wait_for(lambda: self._frame is not None or self._ended)
+            frame, self._frame = self._frame, None
+        return frame is not None, frame
+
+    def release(self):
+        self._stop = True  # the reader thread releases the capture when it exits
+        if self._thread is None:
+            self.cap.release()
 
 
 def main(argv=None):
