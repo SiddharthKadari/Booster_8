@@ -29,7 +29,7 @@ TRACKER_DEFAULTS = dict(
     track_high_thresh=0.5,  # boxes at or above this are matched first
     track_low_thresh=0.1,  # boxes between low and high only continue existing tracks
     new_track_thresh=0.6,  # an unmatched box needs at least this score to start a track
-    track_buffer=30,  # frames a lost track is kept for re-association (at 30 fps)
+    track_buffer=30,  # frames a lost track is kept for re-association
     match_thresh=0.8,  # Ultralytics default association cost threshold
     fuse_score=True,  # Ultralytics default: weight IoU by detection score
 )

@@ -24,7 +24,7 @@ Then, depending on what you're doing:
 | Train, resume, play back, promote a policy | [docs/training.md](docs/training.md) |
 | Run the walk-forward example on the robot | [deploy/README.md](deploy/README.md) |
 | What the policy observes, rewards, randomization | [docs/MDP.md](docs/MDP.md) |
-| Detect people/objects in camera frames (YOLO, off-board) | [perception/README.md](perception/README.md) |
+| Detect and track people/objects in camera frames (YOLO + ByteTrack, off-board) | [perception/README.md](perception/README.md) |
 
 ## The walk-forward example
 
@@ -48,7 +48,7 @@ deploy/
     k1_policy.py              ONNX policy core shared by sim and robot (numpy + onnxruntime)
   sim_walk_forward.py       ./b8 sim: MuJoCo check of a policy at a fixed forward speed
 checkpoints/              deployable .onnx policies (+ README with what each one is)
-perception/               YOLO object detection, own uv env (not ./b8): Detector API + b8-detect CLI
+perception/               YOLO detection + ByteTrack, own uv env (not ./b8): Detector/Tracker API + b8-detect CLI
 scripts/                  sbatch templates (DeltaAI/Delta), job/usage helpers, export_onnx.py
 docs/                     setup, training, MDP reference
 vendor/booster_mjlab/     pinned K1 simulator + PPO (from the course repo; do not edit; see PROVENANCE.md)
