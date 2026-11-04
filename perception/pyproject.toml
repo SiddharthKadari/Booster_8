@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Booster_8 off-board object detection (Ultralytics YOLOv8 / YOLO11)"
 requires-python = ">=3.10"
 dependencies = [
+    "lap>=0.5.12",
     "numpy",
     "opencv-python",
     "ultralytics>=8.3.0",

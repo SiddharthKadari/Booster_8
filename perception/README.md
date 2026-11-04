@@ -48,7 +48,7 @@ live stream like a webcam.
 
 ## Tracking (`--track`)
 
-`--track` runs ByteTrack (Ultralytics' `BYTETracker`, no extra library) on
+`--track` runs ByteTrack (Ultralytics' `BYTETracker`) on
 every frame's detections, including frames with none, so a person keeps one ID
 while they stay in view and through short misses. Output changes only by the ID:
 
@@ -75,9 +75,8 @@ existing one alive. A new track is listed from its second frame (or on the
 first frame of the run). When a track is lost there is no search behavior: the
 follow plan stops, then goes idle and waits for a fresh lock.
 
-Ultralytics' tracker needs the small `lap` package; Ultralytics installs it into
-the environment automatically on the first tracking run (needs network once),
-or install it ahead of time with `uv pip install --python perception/.venv lap`.
+Ultralytics' tracker needs the small `lap` package; it is a declared dependency
+(installed from the lockfile), so `--track` works offline on the robot's LAN.
 
 ## Robot head camera
 
@@ -154,7 +153,7 @@ per-frame capture timestamps.
 ## Tests
 
 No GPU, robot or weights needed (the model and camera are faked; tracker tests
-run the real ByteTrack on synthetic boxes and need `lap`, see above):
+run the real ByteTrack on synthetic boxes):
 
 ```bash
 uv run --project perception pytest perception/tests -q

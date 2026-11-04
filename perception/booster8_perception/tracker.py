@@ -65,21 +65,16 @@ class Tracker:
 
     Keyword arguments override TRACKER_DEFAULTS (track_high_thresh,
     track_low_thresh, new_track_thresh, track_buffer, match_thresh, fuse_score).
-    frame_rate scales track_buffer on Ultralytics versions that support it.
     """
 
-    def __init__(self, frame_rate=30, **settings):
+    def __init__(self, **settings):
         unknown = set(settings) - set(TRACKER_DEFAULTS)
         if unknown:
             raise TypeError(f"unknown tracker setting(s): {', '.join(sorted(unknown))}")
         self.settings = {**TRACKER_DEFAULTS, **settings}
         from ultralytics.trackers.byte_tracker import BYTETracker  # lazy, like Detector's YOLO import
 
-        args = SimpleNamespace(tracker_type="bytetrack", **self.settings)
-        try:
-            self._tracker = BYTETracker(args, frame_rate=int(round(frame_rate)))
-        except TypeError:  # newer Ultralytics dropped the frame_rate argument
-            self._tracker = BYTETracker(args)
+        self._tracker = BYTETracker(SimpleNamespace(tracker_type="bytetrack", **self.settings))
 
     def update(self, detections, image=None):
         """Feed one frame's detections (possibly empty); return the confirmed tracks seen in this frame.

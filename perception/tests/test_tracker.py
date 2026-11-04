@@ -4,11 +4,9 @@ import json
 import numpy as np
 import pytest
 
-pytest.importorskip("ultralytics.trackers.byte_tracker")
-
-from booster8_perception import cli  # noqa: E402
-from booster8_perception.detector import Detection  # noqa: E402
-from booster8_perception.tracker import TRACK_CONF, TRACKER_DEFAULTS, Tracker  # noqa: E402
+from booster8_perception import cli
+from booster8_perception.detector import Detection
+from booster8_perception.tracker import TRACK_CONF, TRACKER_DEFAULTS, Tracker
 
 
 def person(x, conf=0.9, y=100.0, w=80.0, h=200.0):
