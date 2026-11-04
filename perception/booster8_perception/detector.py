@@ -2,7 +2,7 @@
 
 Wraps an Ultralytics YOLO model (YOLOv8 or YOLO11 weights, e.g. "yolo11n.pt"
 or "yolov8n.pt") so callers get `Detection` tuples instead of Ultralytics
-types. Later stages (tracker, follow controller) should only depend on this
+types. Later stages (tracker.py, the follow controller) should only depend on this
 module's output format.
 
     detector = Detector("yolo11n.pt", classes=["person"])
@@ -22,11 +22,19 @@ class Detection:
     class_name: str
     confidence: float
     xyxy: tuple[float, float, float, float]  # pixels: x1, y1, x2, y2
+    track_id: int | None = None  # set by Tracker; None for plain detections
 
     def to_dict(self):
         d = asdict(self)
         d["xyxy"] = list(self.xyxy)
+        if self.track_id is None:
+            del d["track_id"]  # detection-only output keeps its original fields
         return d
+
+    def label(self):
+        """Short text label: "person 0.91", or "#3 person 0.91" when tracked."""
+        text = f"{self.class_name} {self.confidence:.2f}"
+        return text if self.track_id is None else f"#{self.track_id} {text}"
 
 
 def _numpy(x):
@@ -124,9 +132,10 @@ def draw_detections(image_bgr, detections):
     out = image_bgr.copy()
     for d in detections:
         x1, y1, x2, y2 = (int(round(v)) for v in d.xyxy)
-        color = tuple(int(v) for v in np.random.default_rng(d.class_id).integers(64, 256, 3))
+        seed = d.class_id if d.track_id is None else 1000 + d.track_id  # tracked: one color per track
+        color = tuple(int(v) for v in np.random.default_rng(seed).integers(64, 256, 3))
         cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
-        label = f"{d.class_name} {d.confidence:.2f}"
+        label = d.label()
         (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
         cv2.rectangle(out, (x1, max(y1 - th - 6, 0)), (x1 + tw + 4, max(y1, th + 6)), color, -1)
         cv2.putText(out, label, (x1 + 2, max(y1 - 4, th + 2)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1)
