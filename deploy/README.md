@@ -3,14 +3,21 @@
 The lab's robot setup runs [booster_deploy](https://github.com/BoosterRobotics/booster_deploy):
 `python scripts/deploy.py --task <task>` loads a registered task and runs it on the
 robot (or, with `--mujoco`, in booster_deploy's own MuJoCo sim). This folder
-adds one task, **`booster8_walk_forward`**: run a Booster_8 ONNX policy and walk
-straight forward at **0.3 m/s** for 5 s, with no joystick input.
+adds two tasks:
+
+- **`booster8_walk_forward`**: run a Booster_8 ONNX policy and walk straight
+  forward at **0.3 m/s** for 5 s, with no joystick input (the baseline).
+- **`booster8_dynamic_velocity`**: the same policy, but its velocity command
+  changes at run time from Python (the follow controller's input). See
+  [Dynamic velocity commands](#dynamic-velocity-commands-booster8_dynamic_velocity).
 
 | File | What it is |
 |---|---|
 | `booster8_deploy/k1_policy.py` | Policy core: builds the 75-dim mjlab observation, runs the ONNX, returns joint targets. numpy + onnxruntime only. |
-| `booster8_deploy/__init__.py` | The booster_deploy task: training PD gains, default pose, fixed command profile, fall stop. |
-| `sim_walk_forward.py` | Plain-MuJoCo check that runs `k1_policy.py` exactly as the robot does (`./b8 sim`). |
+| `booster8_deploy/__init__.py` | The booster_deploy tasks: training PD gains, default pose, command source (fixed profile or dynamic), fall stop. |
+| `booster8_deploy/velocity_command.py` | `VelocityCommandInput`: limits, timeout, stop and smoothing for dynamic commands; scripted test provider. numpy only. |
+| `sim_walk_forward.py` | Plain-MuJoCo check that runs `k1_policy.py` exactly as the robot does (`./b8 sim`, `--script` for dynamic commands). |
+| `tests/test_velocity_command.py` | Unit tests for the command input and its path into `K1Policy.step()`. |
 
 The robot-side code reads joint names, default pose, action scale and PD gains
 from the ONNX metadata, so any policy exported by this repo works without code
@@ -101,3 +108,63 @@ sticks: `python scripts/deploy.py --task k1_mjlab_velocity_flat --checkpoint <fi
 - **Not yet run on hardware.** The mjlab joint order and signs are assumed to
   match the robot SDK's (`K1_CFG.joint_names`): the names map one-to-one, and the
   arm/leg signs of booster's own K1 poses agree. First run: gantry, hand on Ctrl-C.
+
+## Dynamic velocity commands (`booster8_dynamic_velocity`)
+
+This task allows the existing K1 ONNX walking policy to receive velocity commands at runtime instead of following a fixed walking sequence. It uses the same robot configuration, observation structure, and PD gains as `booster8_walk_forward`.
+
+### How it works
+
+```text
+Follow Controller
+    ↓ set(vx, vy, yaw_rate)
+VelocityCommandInput
+    ↓ limits, smoothing, timeout
+DynamicVelocityPolicy
+    ↓ command
+K1Policy.step()
+    ↓
+Joint targets
+```
+
+`VelocityCommandInput` manages velocity commands, while `DynamicVelocityPolicy` connects them to the existing ONNX policy.
+
+- `set(vx, vy, yaw_rate)`: Updates the target velocity.
+- `step(dt)`: Returns the processed command for the policy.
+- `stop()`: Gradually reduces the command to zero.
+- `reset()`: Clears previous commands and state.
+
+Default limits are `vx ∈ [-0.2, 0.5] m/s`, `vy ∈ [-0.2, 0.2] m/s`, and `yaw_rate ∈ [-0.6, 0.6] rad/s`. Commands are smoothed using acceleration limits. If no new command arrives within 0.5 seconds, the velocity command ramps toward zero. This is not a hardware emergency stop.
+
+### Connecting the follow controller
+
+A follow controller running in the policy process can update the velocity through:
+
+```python
+commands.set(vx, vy, yaw_rate)
+```
+
+`DynamicVelocityPolicyCfg.command_provider` can attach a controller when the policy starts. For controllers running in another process or machine, an additional communication layer (such as ROS 2 or UDP) is required.
+
+### Testing
+
+```bash
+# Original walking baseline
+./b8 sim checkpoints/hw3_ckpt2_tall.onnx --walk-s 5 --seconds 10
+
+# Dynamic velocity commands
+./b8 sim checkpoints/hw3_ckpt2_tall.onnx --script "2:0,0,0; 5:0.3,0,0; 5:0.3,0,0.3; 3:-"
+
+# Unit tests (with booster_deploy available on PYTHONPATH)
+B8_REQUIRE_ALL_TESTS=1 PYTHONPATH=<path/to/booster_deploy> ./b8 python -m unittest discover -s deploy/tests -v
+```
+
+`B8_SCRIPT` is supported in the official `booster_deploy` MuJoCo simulation, but is ignored on real hardware by default.
+
+### Results and limitations
+
+Simulation tests passed for forward walking, forward turning, velocity limits, and command timeout. The full test suite passed **25/25 tests** against `booster_deploy` commit `7bb1462`.
+
+The current default checkpoint performs poorly on in-place turning and small sideways or backward commands. Forward walking combined with turning works better.
+
+**Not yet completed:** communication with the team's perception system, the person-following controller, and real K1 hardware testing. The lab's `booster_deploy` version must also be confirmed before deployment.

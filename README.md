@@ -23,6 +23,7 @@ Then, depending on what you're doing:
 | Set up the cluster or your laptop | [docs/setup.md](docs/setup.md) |
 | Train, resume, play back, promote a policy | [docs/training.md](docs/training.md) |
 | Run the walk-forward example on the robot | [deploy/README.md](deploy/README.md) |
+| Send velocity commands to the policy at run time (follow controller input) | [deploy/README.md#dynamic-velocity-commands-booster8_dynamic_velocity](deploy/README.md#dynamic-velocity-commands-booster8_dynamic_velocity) |
 | What the policy observes, rewards, randomization | [docs/MDP.md](docs/MDP.md) |
 | Detect people/objects in camera frames (YOLO, off-board) | [perception/README.md](perception/README.md) |
 
@@ -33,6 +34,9 @@ task that runs a trained ONNX policy on the K1 with a fixed command: stand 1 s,
 ramp to 0.3 m/s, walk 5 s, stop. It's the smallest end-to-end deployment:
 the same policy code (`deploy/booster8_deploy/k1_policy.py`) runs in `./b8 sim`
 and on the robot. Lab steps are in [deploy/README.md](deploy/README.md).
+`booster8_dynamic_velocity` runs the same policy with a command that a
+follow controller sets at run time (limits, timeout, stop); try it with
+`./b8 sim <onnx> --script "2:0,0,0; 5:0.3,0,0.3; 3:-"`.
 
 ## Layout
 
@@ -44,9 +48,11 @@ booster8/                 OUR training tasks; edit env_cfg.py (rewards, commands
   env_cfg.py                starts from the upstream Flat K1 config
   check.py                  ./b8 check: registry + deployment contract
 deploy/
-  booster8_deploy/          booster_deploy task (symlink into booster_deploy/tasks/ on the lab machine)
+  booster8_deploy/          booster_deploy tasks (symlink into booster_deploy/tasks/ on the lab machine)
     k1_policy.py              ONNX policy core shared by sim and robot (numpy + onnxruntime)
-  sim_walk_forward.py       ./b8 sim: MuJoCo check of a policy at a fixed forward speed
+    velocity_command.py       dynamic command input: limits, timeout, stop, smoothing (numpy)
+  sim_walk_forward.py       ./b8 sim: MuJoCo check of a policy at a fixed forward speed, or --script commands
+  tests/                    unit tests: ./b8 python -m unittest discover -s deploy/tests
 checkpoints/              deployable .onnx policies (+ README with what each one is)
 perception/               YOLO object detection, own uv env (not ./b8): Detector API + b8-detect CLI
 scripts/                  sbatch templates (DeltaAI/Delta), job/usage helpers, export_onnx.py
