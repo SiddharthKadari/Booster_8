@@ -1,8 +1,8 @@
-# Runtime: the robot or lab machine (Ubuntu 22.04, Python 3.10, ROS 2 Humble).
-# The Booster SDK ships Linux-only wheels, so this does not install on macOS.
-#
-# boosteros also needs ROS 2 Python packages that pip cannot install:
-#   sudo apt install ros-humble-rclpy ros-humble-tf2-ros ros-humble-sensor-msgs
-#   source /opt/ros/humble/setup.bash   # before creating/activating the venv
-boosteros==1.2.2
-booster-robotics-sdk-python==1.6.3
+# pip3 install --user -r requirements.txt
+# numpy<2 and opencv<4.12 keep ROS 2 Humble's rclpy working (opencv 4.12+ needs numpy 2).
+# rclpy comes from ROS (source /opt/ros/humble/setup.bash), not pip.
+# --no-detect needs only the first two lines.
+numpy>=1.21.5,<2
+opencv-python>=4.5,<4.12
+scipy>=1.8
+ultralytics>=8.3
