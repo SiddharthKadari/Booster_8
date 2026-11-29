@@ -499,6 +499,29 @@ def test_found_does_not_switch_when_the_person_is_briefly_hidden(bystander_too):
     assert sim.out.state is State.TRACK and sim.out.target_id == 9
 
 
+@pytest.mark.parametrize("score", [0.9, 0.5])
+def test_found_does_not_switch_when_the_person_is_hidden_in_its_first_frame(score):
+    search = PersonSearch()
+
+    def step(i, *people):
+        t = i / 15
+        boxes = [Detection(0, "person", conf, (u - 40, 0, u + 40, 300), track_id)
+                 for track_id, bearing, conf in people for u in [WIDTH / 2 - FX * math.tan(bearing)]]
+        return search.step(t, frame=Frame(t, boxes, WIDTH, FX), head_yaw=0.0, head_pitch=0.0, joint_time=t,
+                           body_yaw=0.0, body_time=t)
+
+    chosen, other = (9, 0.3, 0.9), (4, 0.45, score)
+    i = 0
+    while (o := step(i, chosen, other)).state is not State.FOUND:
+        i += 1
+        assert i < 10
+    assert o.target_id == 9
+    step(i + 1, other)
+    for n in range(2, 6):
+        o = step(i + n, chosen, other)
+        assert o.state is State.FOUND and o.target_id == 9 and o.target_bearing == pytest.approx(0.3)
+
+
 def test_found_does_not_switch_when_people_cross():
     sim = Sim()
     p = found(sim)

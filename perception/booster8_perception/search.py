@@ -255,15 +255,14 @@ class PersonSearch:
         head = head_yaw if frame.head_yaw is None else frame.head_yaw
         body = body_yaw if frame.body_yaw is None else frame.body_yaw
         seen_at = self._clock - max(0.0, now - frame.time)
-        boxes, people = [], []
+        people, unsure = [], []  # at least min_score, and below it
         for d in frame.detections:
             if d.class_name != "person" or d.track_id is None:
                 continue
             bearing = head + frame.camera_bearing(d)
             s = _Sighting(wrap(body + bearing), bearing, d.track_id)
-            boxes.append(s)
-            if d.confidence >= self.settings.min_score:
-                people.append(s)
+            (people if d.confidence >= self.settings.min_score else unsure).append(s)
+        boxes = people + unsure
 
         if self.state is State.FOUND:  # stay with the chosen person, at any score
             self._found_in_view = any(s is self._found for s in self._match(boxes))
@@ -293,6 +292,7 @@ class PersonSearch:
             expected = body if self._heading is None else self._heading
             self._found = min(sure, key=lambda s: abs(wrap(s.heading - expected)))
             self._seen(self._found, seen_at)
+            self._sightings += unsure
             self._enter(State.FOUND)
 
     def _match(self, people):
