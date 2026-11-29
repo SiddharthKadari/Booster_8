@@ -72,8 +72,8 @@ Settings (`TRACKER_DEFAULTS` in `booster8_perception/tracker.py`):
 
 So a low-confidence box on its own never creates a track; it can only keep an
 existing one alive. A new track is listed from its second frame (or on the
-first frame of the run). When a track is lost there is no search behavior: the
-follow plan stops, then goes idle and waits for a fresh lock.
+first frame of the run). The tracker itself does not look for a lost person;
+see [Looking for a lost person](#looking-for-a-lost-person).
 
 Ultralytics' tracker needs the small `lap` package; it is a declared dependency
 (installed from the lockfile), so `--track` works offline on the robot's LAN.
@@ -147,8 +147,52 @@ tracker.reset()                               # forget tracks, IDs restart at 1
 ```
 
 Code: `booster8_perception/tracker.py`. Not here yet (follow-ups): the follow
-controller, the lock/coast/lost/idle state machine, velocity commands, and
-per-frame capture timestamps.
+controller and per-frame capture timestamps.
+
+## Looking for a lost person
+
+`booster8_perception/search.py` (`PersonSearch`) holds the follow controller's
+lost-person states. **It is not connected to the robot yet:** nothing calls it,
+and the follow controller, the link to the robot and the full simulation are
+follow-ups. It is plain Python (no ROS, sockets, threads or clock reads);
+`step(now, ...)` is called once per control cycle.
+
+| State | Enters when | Does |
+|---|---|---|
+| `TRACK` | the followed ID is in view and the head is centered | velocity 0 here: the follow controller drives |
+| `COAST` | missing, up to 0.5 s | walking stops, turning fades out |
+| `WAIT` | missing over 0.5 s; also the start state | stands still |
+| `HEAD_SEARCH` | 10 s since the person was last seen | looks at 0, 23, 46 degrees on the last-seen side, then the other side, 0.6 s each; body still |
+| `BODY_SEARCH` | head search found nobody | centers the head, turns 90 degrees toward that side by measured yaw, settles, then head search again; at most 3 turns |
+| `FOUND` | one person seen for 5 frames in a row at a consistent bearing | turns toward them while the head recenters, then `TRACK` |
+| `GIVE_UP` | turns or the 90 s budget used up | head centered, stands until `reset()` |
+
+- **Resume is automatic** from every state but `GIVE_UP`, and the tracker cannot
+  tell whether it is the same person. The original ID goes back to `TRACK` at
+  once (through `FOUND` if the head is turned). With several people in view it
+  holds still with `ambiguous` set until exactly one is left.
+- **Head and body move separately**, except in `FOUND`. A head that cannot
+  center skips the body turn, and never leads to `TRACK`.
+- **Stale or non-finite input** (frames, head or body readings): zero velocity,
+  head held, `stale` set. All search timers pause, including the delay and the
+  budget; `TRACK` becomes `COAST`.
+
+Inputs to `step` (radians, positive to the robot's left; seconds on one clock):
+`frame` (newest `Frame`: capture time, `Tracker` output, image width, `hfov` or
+`fx`, and if known the head and body yaw at capture), `head_yaw`, `head_pitch`
+and their `joint_time`, measured `body_yaw` and its `body_time`, and
+`track_yaw_rate` (last commanded while tracking). Call `reset()` whenever the
+`Tracker` is reset.
+
+Output (`SearchOutput`): `state`, `vx`, `vy` (always 0), `yaw_rate` (nonzero only
+in `COAST`, `BODY_SEARCH` and `FOUND`), `head_yaw` (within +-0.8), `head_pitch`,
+`ambiguous`, `stale`, `target_id`, `target_bearing`. In `TRACK` the caller uses
+its own velocity and may walk; the head stays centered.
+
+Settings (`SearchSettings`, main ones; the rest are commented in the code):
+`search_delay_s` 10, `budget_s` 90, `coast_s` 0.5, `stale_s` 0.5, `min_score` 0.6,
+`confirm_frames` 5, `head_angles` (0, 0.4, 0.8), `head_rate` 0.8, `dwell_s` 0.6,
+`turn_rate` 0.6, `turn_timeout_s` 15, `max_turns` 3.
 
 ## Tests
 
