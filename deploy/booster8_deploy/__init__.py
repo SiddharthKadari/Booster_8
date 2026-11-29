@@ -14,8 +14,14 @@ until Ctrl-C. Joystick sticks are ignored. Overrides, no code edits:
 
 A relative B8_CHECKPOINT is looked up from the current folder, then from the
 Booster_8 repo root (default: checkpoints/hw3_ckpt2_tall.onnx in Booster_8).
+
+booster8_dynamic_velocity runs the same policy with a command set at run time
+through a VelocityCommandInput (cfg.command_provider, or B8_SCRIPT="2:0,0,0; 5:0.3,0,0.3; 3:-"
+for a simulated provider, honored only with --mujoco); see "Dynamic velocity commands"
+in deploy/README.md.
 """
 import os
+from typing import Callable
 
 import numpy as np
 import torch
@@ -27,6 +33,8 @@ from booster_deploy.utils.isaaclab.configclass import configclass
 from booster_deploy.utils.registry import register_task
 
 from .k1_policy import K1Policy, mjlab_to_booster_joint_name, projected_gravity, walk_forward_command
+from .velocity_command import (DEFAULT_LIMITS, DEFAULT_MAX_LIN_ACCEL, DEFAULT_MAX_YAW_ACCEL, DEFAULT_TIMEOUT_S,
+                               ScriptedProvider, VelocityCommandInput, parse_script)
 
 # realpath: this folder is usually symlinked into booster_deploy/tasks/.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -81,11 +89,7 @@ class WalkForwardPolicy(Policy):
 
         t = self.step_count * self.controller.cfg.policy_dt
         self.step_count += 1
-        command = walk_forward_command(t, self.cfg.speed, self.cfg.settle_s, self.cfg.ramp_s, self.cfg.walk_s)
-        vx = round(float(command[0]), 2)
-        if vx in (0.0, self.cfg.speed) and vx != self.last_vx:
-            print(f"\n[{t:5.2f} s] command vx = {vx:.2f} m/s")
-        self.last_vx = vx
+        command = self.command(t)
 
         targets = self.policy.step(
             data.root_ang_vel_b.cpu().numpy(),
@@ -96,6 +100,16 @@ class WalkForwardPolicy(Policy):
         )
         self.targets[self.index] = torch.from_numpy(targets)
         return self.targets.clone()
+
+    def command(self, t):
+        """(vx, vy, yaw rate) for the policy at t seconds
+        after start: the fixed walk-forward timeline."""
+        command = walk_forward_command(t, self.cfg.speed, self.cfg.settle_s, self.cfg.ramp_s, self.cfg.walk_s)
+        vx = round(float(command[0]), 2)
+        if vx in (0.0, self.cfg.speed) and vx != self.last_vx:
+            print(f"\n[{t:5.2f} s] command vx = {vx:.2f} m/s")
+        self.last_vx = vx
+        return command
 
 
 @configclass
@@ -126,3 +140,93 @@ class WalkForwardTaskCfg(ControllerCfg):
 
 
 register_task("booster8_walk_forward", WalkForwardTaskCfg())
+
+
+class DynamicVelocityPolicy(WalkForwardPolicy):
+    """Same policy plumbing as WalkForwardPolicy; the command comes from a VelocityCommandInput.
+
+    A follow controller in this process writes to `policy.commands.set(vx, vy, yaw_rate)`.
+    cfg.command_provider(commands) is called once at construction (inside booster_deploy's
+    inference process on the robot) to attach one; cfg.script feeds a simulated provider
+    instead, in booster_deploy's MuJoCo only unless cfg.allow_script_on_robot.
+    """
+
+    def __init__(self, cfg, controller: BaseController):
+        super().__init__(cfg, controller)
+        self.commands = VelocityCommandInput(
+            vx_forward_max=cfg.vx_forward_max, vx_backward_max=cfg.vx_backward_max,
+            vy_max=cfg.vy_max, yaw_rate_max=cfg.yaw_rate_max, timeout_s=cfg.command_timeout_s,
+            max_lin_accel=cfg.max_lin_accel, max_yaw_accel=cfg.max_yaw_accel)
+        self.script = None
+        if cfg.script and not (in_simulation(controller) or cfg.allow_script_on_robot):
+            # Ignore rather than raise: the robot then balances at zero command, and a
+            # command_provider still works.
+            print(f"\n*** B8_SCRIPT='{cfg.script}' IGNORED: scripted motion runs only in booster_deploy's "
+                  f"MuJoCo (--mujoco), not under {type(controller).__name__}. Unset B8_SCRIPT. ***\n")
+        elif cfg.script:
+            self.script = ScriptedProvider(parse_script(cfg.script), controller.cfg.policy_dt)
+        if cfg.command_provider is not None:
+            cfg.command_provider(self.commands)
+        source = f"simulated script '{cfg.script}'" if self.script else (
+            "command_provider" if cfg.command_provider is not None else "none (stands still)")
+        print(f"Dynamic velocity commands: source {source}, timeout {cfg.command_timeout_s} s, "
+              f"limits vx [-{self.commands.vx_backward_max}, {self.commands.vx_forward_max}] m/s, "
+              f"vy ±{self.commands.vy_max} m/s, yaw ±{self.commands.yaw_rate_max} rad/s")
+        self.last_report = None
+
+    def reset(self):
+        super().reset()
+        self.commands.reset()
+        self.last_report = None
+
+    def command(self, t):
+        if self.script is not None:
+            self.script.update(t, self.commands)
+        command = self.commands.step(self.controller.cfg.policy_dt)
+        status, target = self.commands.status, self.commands.target
+        # Print status changes and target changes > 0.05, not every 50 Hz step.
+        last = self.last_report
+        if last is None or status != last[0] or np.abs(target - last[1]).max() > 0.05:
+            print(f"\n[{t:5.2f} s] command input {status}, "
+                  f"target (vx, vy, yaw) = ({target[0]:+.2f}, {target[1]:+.2f}, {target[2]:+.2f})")
+            self.last_report = (status, target)
+        return command
+
+
+def in_simulation(controller):
+    """True under booster_deploy's MuJoCo controller (scripts/deploy.py --mujoco).
+
+    Matched by class name so the robot never has to import mujoco_controller; anything
+    unrecognized (the real robot, a future controller) counts as hardware.
+    """
+    return any(cls.__name__ == "MujocoController" for cls in type(controller).__mro__)
+
+
+@configclass
+class DynamicVelocityPolicyCfg(PolicyCfg):
+    constructor = DynamicVelocityPolicy
+    checkpoint_path: str = os.environ.get("B8_CHECKPOINT", "checkpoints/hw3_ckpt2_tall.onnx")
+    # Command limits (m/s, rad/s), defaults shared with `./b8 sim --script`. Plain floats instead of
+    # booster_deploy's VelocityCommandCfg: its vx_forward_max/vx_backward_max only exist in newer releases.
+    vx_forward_max: float = DEFAULT_LIMITS["vx_forward_max"]
+    vx_backward_max: float = DEFAULT_LIMITS["vx_backward_max"]
+    vy_max: float = DEFAULT_LIMITS["vy_max"]
+    yaw_rate_max: float = DEFAULT_LIMITS["yaw_rate_max"]
+    command_timeout_s: float = DEFAULT_TIMEOUT_S
+    max_lin_accel: float = DEFAULT_MAX_LIN_ACCEL
+    max_yaw_accel: float = DEFAULT_MAX_YAW_ACCEL
+    # Called once as command_provider(VelocityCommandInput) when the policy is built.
+    command_provider: Callable | None = None
+    # Simulated provider for testing, e.g. "2:0,0,0; 5:0.3,0,0; 5:0,0,0.5; 3:-" (see velocity_command.parse_script).
+    script: str = os.environ.get("B8_SCRIPT", "")
+    # The script moves the robot open-loop, so it is ignored outside booster_deploy's MuJoCo. Only a
+    # deliberate code change (never an environment variable) can enable it on hardware.
+    allow_script_on_robot: bool = False
+
+
+@configclass
+class DynamicVelocityTaskCfg(WalkForwardTaskCfg):
+    policy: DynamicVelocityPolicyCfg = DynamicVelocityPolicyCfg()
+
+
+register_task("booster8_dynamic_velocity", DynamicVelocityTaskCfg())
