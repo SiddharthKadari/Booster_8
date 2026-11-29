@@ -167,6 +167,8 @@ head.stop()                      # center the head
   back at center, the policy is fed the default head position and zero head velocity.
 - Take-over starts from the policy's last head target and hand-back fades to it, so the
   target never jumps. Without any head command, nothing changes.
+- Head control does not check whether the robot is moving. Turning the head only while standing
+  is up to the controller that sends the commands.
 
 ```bash
 ./b8 sim checkpoints/hw3_ckpt2_tall.onnx --head-script "3:0,0; 4:0.8,0; 4:-0.8,0; 3:-"   # standing
@@ -175,7 +177,7 @@ head.stop()                      # center the head
 ```
 
 Each commanded segment must be longer than its ramp at 1.0 rad/s plus 1 s, or the script is
-rejected. It fails unless the command is held throughout and the head reaches it.
+rejected. A commanded segment fails unless the command is held throughout and the head reaches it.
 
 In simulation neither falls: maximum trunk tilt is 1.8° standing (1.9° without head motion)
 and 6.9° for walk-stop-sweep (6.7° without head motion; the maximum is during the walk).
