@@ -122,3 +122,10 @@ def test_detector_rgb_is_flipped_to_bgr():
 def test_detector_rejects_non_color_image():
     with pytest.raises(ValueError, match="HxWx3"):
         Detector(FakeModel(three_boxes())).detect(np.zeros((4, 4), dtype=np.uint8))
+
+
+def test_detection_track_id_is_optional_in_dict_and_label():
+    d = Detection(0, "person", 0.912, (1.0, 2.0, 3.0, 4.0))
+    assert "track_id" not in d.to_dict() and d.label() == "person 0.91"
+    t = Detection(0, "person", 0.912, (1.0, 2.0, 3.0, 4.0), track_id=7)
+    assert t.to_dict()["track_id"] == 7 and t.label() == "#7 person 0.91"

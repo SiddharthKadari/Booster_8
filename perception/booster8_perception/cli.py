@@ -5,9 +5,12 @@
     b8-detect walk.mp4 --model yolov8n.pt --device cuda --save out/
     b8-detect 0 --show                     # webcam index 0, live window (q quits)
     b8-detect http://192.168.10.102:8080/stream.mjpg --show   # robot head-camera relay
+    b8-detect walk.mp4 --classes person --track --show        # ByteTrack IDs across frames
 
 Prints one line per frame (name, count, detections); --json also writes one
 JSON object per frame: {"frame": ..., "detections": [Detection.to_dict(), ...]}.
+With --track, each frame's entries are the confirmed ByteTrack tracks and carry
+a track_id (printed and drawn as "#<id>").
 """
 import argparse
 import json
@@ -17,6 +20,7 @@ import threading
 from pathlib import Path
 
 from booster8_perception.detector import DEFAULT_MODEL, Detector, draw_detections
+from booster8_perception.tracker import TRACK_CONF, Tracker
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
 STREAM_URL = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)  # http://, https://, rtsp://, udp://, ...
@@ -27,7 +31,8 @@ def parse_args(argv=None):
     p.add_argument("source", help="image file, folder of images, video file, webcam index (e.g. 0), "
                    "or stream URL (e.g. http://<robot-ip>:8080/stream.mjpg, rtsp://...)")
     p.add_argument("--model", default=DEFAULT_MODEL, help=f"YOLOv8/YOLO11 weights or model name (default {DEFAULT_MODEL})")
-    p.add_argument("--conf", type=float, default=0.25, help="confidence threshold (default 0.25)")
+    p.add_argument("--conf", type=float, default=None,
+                   help=f"confidence threshold (default 0.25, or {TRACK_CONF} with --track)")
     p.add_argument("--imgsz", type=int, default=640, help="inference image size (default 640)")
     p.add_argument("--device", default=None, help="cpu, cuda, cuda:0, ... (default: Ultralytics picks)")
     p.add_argument("--classes", nargs="+", default=None, help="keep only these classes, by name or id (e.g. person)")
@@ -35,7 +40,11 @@ def parse_args(argv=None):
     p.add_argument("--json", type=Path, default=None, help="write detections as JSON lines to this file")
     p.add_argument("--show", action="store_true", help="show annotated frames in a window (q quits)")
     p.add_argument("--quiet", action="store_true", help="don't print detections")
-    return p.parse_args(argv)
+    p.add_argument("--track", action="store_true", help="track objects across frames with ByteTrack (adds track IDs)")
+    args = p.parse_args(argv)
+    if args.conf is None:
+        args.conf = TRACK_CONF if args.track else 0.25
+    return args
 
 
 def iter_frames(source):
@@ -131,6 +140,7 @@ def main(argv=None):
     import cv2
 
     detector = Detector(args.model, conf=args.conf, imgsz=args.imgsz, device=args.device, classes=args.classes)
+    tracker = Tracker() if args.track else None
     if args.save:
         args.save.mkdir(parents=True, exist_ok=True)
     if args.json:
@@ -140,9 +150,12 @@ def main(argv=None):
     try:
         for name, frame, fps, is_stream in iter_frames(args.source):
             detections = detector.detect(frame)
+            if tracker is not None:
+                detections = tracker.update(detections, frame)  # every frame, even with no detections
             if not args.quiet:
-                summary = ", ".join(f"{d.class_name} {d.confidence:.2f} [{', '.join(f'{v:.0f}' for v in d.xyxy)}]" for d in detections)
-                print(f"{name}: {len(detections)} detection(s){': ' + summary if summary else ''}")
+                summary = ", ".join(f"{d.label()} [{', '.join(f'{v:.0f}' for v in d.xyxy)}]" for d in detections)
+                kind = "track(s)" if tracker is not None else "detection(s)"
+                print(f"{name}: {len(detections)} {kind}{': ' + summary if summary else ''}")
             if json_file:
                 json_file.write(json.dumps({"frame": name, "detections": [d.to_dict() for d in detections]}) + "\n")
             if args.save or args.show:
