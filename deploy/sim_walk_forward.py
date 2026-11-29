@@ -15,8 +15,14 @@ path a follow controller uses in the booster8_dynamic_velocity task. "-" means
 the provider goes silent, so the command must time out to zero:
 
   ./b8 sim checkpoints/<name>.onnx --script "2:0,0,0; 5:0.3,0,0; 5:0,0,0.5; 5:0.3,0,0.3; 3:-"
+
+Head commands: --head-script "<seconds>:<yaw>,<pitch>; ..." (rad) feeds a HeadCommandInput the
+same way, alongside --script; without --script the robot stands:
+
+  ./b8 sim checkpoints/<name>.onnx --head-script "3:0,0; 4:0.8,0; 4:-0.8,0; 3:-"
 """
 import argparse
+from functools import partial
 from pathlib import Path
 import sys
 import time
@@ -25,12 +31,14 @@ import mujoco
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
+HEAD_TOL = 0.1  # rad: pass if the measured head is within this of a command held for 0.5 s
 SETTLE_S = 1.0  # the first second of each segment not scored
 sys.path.insert(0, str(ROOT))  # booster8
 sys.path.insert(0, str(ROOT / "deploy" / "booster8_deploy"))  # k1_policy, without booster_deploy
 
 import booster8  # noqa: E402
 from booster_mjlab.robots.booster_k1.k1_constants import HOME_KEYFRAME, get_k1_robot_cfg  # noqa: E402
+from head_command import HeadCommandInput, HeadControl  # noqa: E402
 from k1_policy import K1Policy, walk_forward_command  # noqa: E402
 from velocity_command import (  # noqa: E402
     DEFAULT_LIMITS, DEFAULT_TIMEOUT_S, ScriptedProvider, VelocityCommandInput, parse_script)
@@ -62,15 +70,20 @@ def main():
     parser.add_argument("--video", type=Path, help="write an mp4 here")
     parser.add_argument("--viewer", action="store_true", help="live MuJoCo viewer, real time")
     parser.add_argument("--script", type=parse_script, help="dynamic command script (overrides --speed/--walk-s/--seconds)")
-    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help="--script: command timeout, s")
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help="--script, --head-script: command timeout, s")
     parser.add_argument("--yaw-tol", type=float, default=0.15, help="--script: pass if mean yaw rate is within this, rad/s")
+    parser.add_argument("--head-script", type=partial(parse_script, names=("yaw", "pitch")),
+                        help="head command script, rad; with --script, or alone for a standing robot")
     args = parser.parse_args()
+    if args.head_script and not args.script:
+        args.script = [(max(sum(s for s, _ in args.head_script), 2 * SETTLE_S), (0.0, 0.0, 0.0))]
     if args.script:
         short = [seconds for seconds, _ in args.script if seconds <= SETTLE_S]
         if short:
             parser.error(f"--script segments must be longer than {SETTLE_S:g} s (the first {SETTLE_S:g} s of "
                          f"each is not scored); got {', '.join(f'{s:g} s' for s in short)}")
-        args.seconds = sum(seconds for seconds, _ in args.script)
+        # After the shorter script ends, its provider is silent.
+        args.seconds = max(sum(s for s, _ in script) for script in (args.script, args.head_script or []))
 
     model, decimation = build_model()
     data = mujoco.MjData(model)
@@ -110,6 +123,11 @@ def main():
         commands = VelocityCommandInput(**DEFAULT_LIMITS, timeout_s=args.timeout, clock=lambda: sim_time[0])
         provider = ScriptedProvider(args.script, policy_dt)
 
+    head_provider = ScriptedProvider(args.head_script, policy_dt) if args.head_script else None
+    head = HeadCommandInput(timeout_s=args.timeout, clock=lambda: t)
+    control = HeadControl(policy, head)  # without a head command, exactly policy.step()
+    head_log = []
+
     log, fell = [], False
     for step in range(int(args.seconds / policy_dt)):
         t = step * policy_dt
@@ -119,8 +137,10 @@ def main():
             sim_time[0] = t
             provider.update(t, commands)
             command = commands.step(policy_dt)
+        if head_provider is not None:
+            head_provider.update(t, head)
         quat = data.qpos[3:7].copy()
-        data.ctrl[ctrl] = policy.step(data.sensordata[gyro_adr:gyro_adr + 3], quat,
+        data.ctrl[ctrl] = control.step(policy_dt, data.sensordata[gyro_adr:gyro_adr + 3], quat,
             data.qpos[qadr], data.qvel[dadr], command)
         for _ in range(decimation):
             mujoco.mj_step(model, data)
@@ -132,6 +152,8 @@ def main():
         yaw = np.degrees(np.arctan2(rot[1, 0], rot[0, 0]))
         # Free-joint angular velocity is in the body frame: qvel[5] is the yaw rate.
         log.append((t, command[0], lin_vel_b[0], lin_vel_b[1], yaw, data.qpos[2], command[1], command[2], data.qvel[5]))
+        head_log.append((t, head.engaged, *control.last, *(data.qpos[qadr] - policy.default_joint_pos)[control.index],
+                         np.degrees(np.arccos(np.clip(rot[2, 2], -1.0, 1.0)))))
         if rot[2, 2] < 0.5 or data.qpos[2] < 0.3:
             fell = True
             print(f"FELL at t={t:.2f}s")
@@ -150,6 +172,8 @@ def main():
         passed = script_report(args, log, commands) and not fell
     else:
         passed = walk_forward_report(args, log, data, policy_dt) and not fell
+    if head_provider is not None:
+        passed = head_report(args, np.array(head_log), head, fell) and passed
     if frames:
         import mediapy
         args.video.parent.mkdir(parents=True, exist_ok=True)
@@ -183,6 +207,43 @@ def script_report(args, log, commands):
               f"{saw[:, 2].mean():+.2f})   ({measured[0]:+.3f}, {measured[1]:+.3f}, {measured[2]:+.3f})    "
               f"{'yes' if ok else 'NO'}")
     print(f"  final heading {log[-1, 4]:+.1f} deg, mean height {log[:, 5].mean():.3f} m")
+    return passed
+
+
+def head_report(args, log, head, fell):
+    """Per head-script segment: the head target sent to the joints and the measured angle at the segment's end."""
+    print("  head segment   sent (yaw, pitch)   target (yaw, pitch)   measured (yaw, pitch)   measured yaw range   ok")
+    t, engaged, target, measured = log[:, 0], log[:, 1], log[:, 2:4], log[:, 4:6]
+    passed, start = not fell, 0.0
+    for seconds, sent in args.head_script:
+        window = (t >= start - 1e-9) & (t < start + seconds - 1e-9)
+        name = f"  {start:4.1f}-{start + seconds:4.1f} s  "
+        start += seconds
+        if not window.any():
+            print(f"{name} (not reached)")
+            passed = False
+            continue
+        # Score a command that was held to the end, not a moving one. A silent segment must hand the head back
+        # once there has been time to: timeout, the ramp from the far limit, then settling.
+        held = window & (t >= start - 0.5 - 1e-9)
+        if sent is None:
+            done = args.timeout + max(head.yaw_max, head.pitch_max, -head.pitch_min) / head.max_rate + 1.0
+            ok = not engaged[window][-1] if seconds >= done else None
+        elif engaged[held].all() and np.ptp(target[held], axis=0).max() < 1e-6:
+            ok = (np.abs(target[window][-1] - head.clamp(*sent)).max() < 1e-6
+                  and np.abs(measured[window][-1] - target[window][-1]).max() <= HEAD_TOL)
+        else:
+            ok = None
+        passed = passed and ok is not False
+        yaw = measured[window][:, 0]
+        sent_text = "silent" if sent is None else "({:+.2f}, {:+.2f})".format(*sent)
+        print(f"{name} {sent_text:<18}  ({target[window][-1, 0]:+.3f}, {target[window][-1, 1]:+.3f})      "
+              f"({measured[window][-1, 0]:+.3f}, {measured[window][-1, 1]:+.3f})        "
+              f"[{yaw.min():+.3f}, {yaw.max():+.3f}]     {'-' if ok is None else 'yes' if ok else 'NO'}")
+    settled = log[t >= SETTLE_S, 6] if t[-1] >= SETTLE_S else log[:, 6]
+    print(f"  head yaw: target [{target[:, 0].min():+.3f}, {target[:, 0].max():+.3f}] rad, "
+          f"measured [{measured[:, 0].min():+.3f}, {measured[:, 0].max():+.3f}] rad")
+    print(f"  max trunk tilt {settled.max():.1f} deg (after {SETTLE_S:g} s), fell: {'yes' if fell else 'no'}")
     return passed
 
 
