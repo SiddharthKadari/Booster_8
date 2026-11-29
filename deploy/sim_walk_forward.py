@@ -30,17 +30,17 @@ import mujoco
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-HEAD_TOL = 0.1  # rad: pass if the measured head is within this of a command held for 0.5 s
-SETTLE_S = 1.0  # the first second of each segment not scored
+HEAD_TOL = 0.1  # rad: pass if the measured head is within this of the command at the segment's end
+SETTLE_S = 1.0  # the first second of each segment not scored (head segments: after the ramp)
 sys.path.insert(0, str(ROOT))  # booster8
 sys.path.insert(0, str(ROOT / "deploy" / "booster8_deploy"))  # k1_policy, without booster_deploy
 
 import booster8  # noqa: E402
 from booster_mjlab.robots.booster_k1.k1_constants import HOME_KEYFRAME, get_k1_robot_cfg  # noqa: E402
-from head_command import HeadCommandInput, HeadControl  # noqa: E402
+from head_command import ACTIVE, HeadCommandInput, HeadControl  # noqa: E402
 from k1_policy import K1Policy, walk_forward_command  # noqa: E402
 from velocity_command import (  # noqa: E402
-    DEFAULT_LIMITS, DEFAULT_TIMEOUT_S, ScriptedProvider, VelocityCommandInput, parse_script)
+    DEFAULT_LIMITS, DEFAULT_TIMEOUT_S, SCRIPT_RATE_HZ, ScriptedProvider, VelocityCommandInput, parse_script)
 from mjlab.entity import Entity  # noqa: E402
 from mjlab.tasks.registry import load_env_cfg  # noqa: E402
 
@@ -63,6 +63,21 @@ def parse_head_script(text):
     return parse_script(text, names=("yaw", "pitch"))
 
 
+def head_segments(script, head):
+    """(seconds, sent, expected target, settle) per head-script segment.
+
+    settle: seconds into the segment by which the rate limit lets the head reach the target, plus SETTLE_S.
+    """
+    segments, origins = [], [np.zeros(2)]
+    for seconds, sent in script:
+        expected = np.zeros(2) if sent is None else head.clamp(*sent)
+        ramp = max(np.abs(expected - origin).max() for origin in origins) / head.max_rate
+        segments.append((seconds, sent, expected, ramp + SETTLE_S))
+        # During a silent segment the head is anywhere between the last command and center.
+        origins = [*origins, expected] if sent is None else [expected]
+    return segments
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("checkpoint", type=Path)
@@ -78,6 +93,14 @@ def main():
     parser.add_argument("--head-script", type=parse_head_script,
                         help="head command script, rad; with --script, or alone for a standing robot")
     args = parser.parse_args()
+    head = HeadCommandInput(timeout_s=args.timeout, clock=lambda: t)
+    if args.head_script:
+        short = [f"{seconds:g} s (needs more than {settle:g} s)"
+                 for seconds, sent, _, settle in head_segments(args.head_script, head)
+                 if sent is not None and seconds <= settle]
+        if short:
+            parser.error(f"--head-script segments must be longer than the ramp to their target at {head.max_rate:g} "
+                         f"rad/s plus {SETTLE_S:g} s; got {', '.join(short)}")
     if args.head_script and not args.script:
         args.script = [(max(sum(s for s, _ in args.head_script), 2 * SETTLE_S), (0.0, 0.0, 0.0))]
     if args.script:
@@ -127,7 +150,6 @@ def main():
         provider = ScriptedProvider(args.script, policy_dt)
 
     head_provider = ScriptedProvider(args.head_script, policy_dt) if args.head_script else None
-    head = HeadCommandInput(timeout_s=args.timeout, clock=lambda: t)
     control = HeadControl(policy, head)  # without a head command, exactly policy.step()
     head_log = []
 
@@ -155,8 +177,9 @@ def main():
         yaw = np.degrees(np.arctan2(rot[1, 0], rot[0, 0]))
         # Free-joint angular velocity is in the body frame: qvel[5] is the yaw rate.
         log.append((t, command[0], lin_vel_b[0], lin_vel_b[1], yaw, data.qpos[2], command[1], command[2], data.qvel[5]))
-        head_log.append((t, head.engaged, *control.last, *(data.qpos[qadr] - policy.default_joint_pos)[control.index],
-                         np.degrees(np.arccos(np.clip(rot[2, 2], -1.0, 1.0)))))
+        head_log.append((t, head.engaged, head.status == ACTIVE, *control.last,
+                         *(data.qpos[qadr] - policy.default_joint_pos)[control.index], np.degrees(
+                             np.arccos(np.clip(rot[2, 2], -1.0, 1.0)))))
         if rot[2, 2] < 0.5 or data.qpos[2] < 0.3:
             fell = True
             print(f"FELL at t={t:.2f}s")
@@ -216,37 +239,38 @@ def script_report(args, log, commands):
 def head_report(args, log, head, fell):
     """Per head-script segment: the head target sent to the joints and the measured angle at the segment's end."""
     print("  head segment   sent (yaw, pitch)   target (yaw, pitch)   measured (yaw, pitch)   measured yaw range   ok")
-    t, engaged, target, measured = log[:, 0], log[:, 1], log[:, 2:4], log[:, 4:6]
+    t, engaged, active, target, measured, tilt = log[:, 0], log[:, 1], log[:, 2], log[:, 3:5], log[:, 5:7], log[:, 7]
     passed, start = not fell, 0.0
-    for seconds, sent in args.head_script:
+    for seconds, sent, expected, settle in head_segments(args.head_script, head):
         window = (t >= start - 1e-9) & (t < start + seconds - 1e-9)
         name = f"  {start:4.1f}-{start + seconds:4.1f} s  "
+        settled = window & (t >= start + (0.0 if sent is None else settle) - 1e-9)
+        # From the first time the 10 Hz provider can send this segment's command.
+        held = window & (t >= start + 1.0 / SCRIPT_RATE_HZ - 1e-9)
         start += seconds
-        if not window.any():
+        if not settled.any():
             print(f"{name} (not reached)")
             passed = False
             continue
-        # Score a command that was held to the end, not a moving one. A silent segment must hand the head back
-        # once there has been time to: timeout, the ramp from the far limit, then settling.
-        held = window & (t >= start - 0.5 - 1e-9)
+        # A silent segment must hand the head back once there has been time to: timeout, the ramp from the
+        # far limit, then settling.
         if sent is None:
             done = args.timeout + max(head.yaw_max, head.pitch_max, -head.pitch_min) / head.max_rate + 1.0
             ok = not engaged[window][-1] if seconds >= done else None
-        elif engaged[held].all() and np.ptp(target[held], axis=0).max() < 1e-6:
-            ok = (np.abs(target[window][-1] - head.clamp(*sent)).max() < 1e-6
-                  and np.abs(measured[window][-1] - target[window][-1]).max() <= HEAD_TOL)
         else:
-            ok = None
-        passed = passed and ok is not False
+            ok = (engaged[held].all() and active[held].all()
+                  and np.abs(target[settled] - expected).max() < 1e-6
+                  and np.abs(measured[settled][-1] - expected).max() <= HEAD_TOL)
+        passed = passed and (ok is None or ok)
         yaw = measured[window][:, 0]
         sent_text = "silent" if sent is None else "({:+.2f}, {:+.2f})".format(*sent)
         print(f"{name} {sent_text:<18}  ({target[window][-1, 0]:+.3f}, {target[window][-1, 1]:+.3f})      "
               f"({measured[window][-1, 0]:+.3f}, {measured[window][-1, 1]:+.3f})        "
               f"[{yaw.min():+.3f}, {yaw.max():+.3f}]     {'-' if ok is None else 'yes' if ok else 'NO'}")
-    settled = log[t >= SETTLE_S, 6] if t[-1] >= SETTLE_S else log[:, 6]
+    tilt = tilt[t >= SETTLE_S] if t[-1] >= SETTLE_S else tilt
     print(f"  head yaw: target [{target[:, 0].min():+.3f}, {target[:, 0].max():+.3f}] rad, "
           f"measured [{measured[:, 0].min():+.3f}, {measured[:, 0].max():+.3f}] rad")
-    print(f"  max trunk tilt {settled.max():.1f} deg (after {SETTLE_S:g} s), fell: {'yes' if fell else 'no'}")
+    print(f"  max trunk tilt {tilt.max():.1f} deg (after {SETTLE_S:g} s), fell: {'yes' if fell else 'no'}")
     return passed
 
 

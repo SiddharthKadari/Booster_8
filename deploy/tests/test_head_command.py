@@ -2,18 +2,21 @@
 
 Run with the velocity command tests; see test_velocity_command.py for the dependencies.
 """
+import contextlib
+import importlib.util
+import io
 import math
+import sys
 import threading
 import unittest
+from unittest import mock
 
 import numpy as np
 
 from test_velocity_command import (CHECKPOINT, DT, ROOT, FakeClock, _booster_deploy, _onnxruntime,  # noqa: F401
                                    requires)  # also puts deploy/booster8_deploy on sys.path
-import head_command
-import velocity_command
-from head_command import (ACTIVE, DEFAULT_HEAD_LIMITS, DEFAULT_HEAD_RATE, DEFAULT_HEAD_TIMEOUT_S, STOPPED, TIMEOUT,
-                          WAITING, HeadCommandInput, HeadControl)
+from head_command import DEFAULT_HEAD_LIMITS, DEFAULT_HEAD_RATE, HeadCommandInput, HeadControl
+from velocity_command import ACTIVE, DEFAULT_TIMEOUT_S, STOPPED, TIMEOUT, WAITING
 
 RATE_STEP = DEFAULT_HEAD_RATE * DT + 1e-12  # float64 rounding of the last addition
 
@@ -35,8 +38,6 @@ class HeadCommandInputTest(unittest.TestCase):
         self.assertEqual(DEFAULT_HEAD_LIMITS, dict(yaw_max=0.8, pitch_min=-0.2, pitch_max=0.5))
         self.assertEqual((self.head.yaw_max, self.head.pitch_min, self.head.pitch_max), (0.8, -0.2, 0.5))
         self.assertEqual((self.head.max_rate, self.head.timeout_s), (1.0, 0.5))
-        for name in ("WAITING", "ACTIVE", "TIMEOUT", "STOPPED"):
-            self.assertEqual(getattr(head_command, name), getattr(velocity_command, name))
 
     def test_centered_until_first_command(self):
         np.testing.assert_array_equal(self.head.step(DT, start=(0.3, 0.3)), [0, 0])
@@ -291,7 +292,6 @@ class HeadTaskTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        import sys
         sys.path.insert(0, str(ROOT / "deploy"))
         import booster8_deploy  # noqa: F401
         import torch
@@ -367,11 +367,9 @@ class HeadTaskTest(unittest.TestCase):
             previous = targets[head_joints]
         np.testing.assert_allclose(previous, [0.8, 0.5], atol=1e-6)
 
-    def test_task_limits_are_configurable_and_reset_centers(self):
-        policy, controller, _ = self.make_policy(head_yaw_max=0.3, head_pitch_min=-0.1, head_pitch_max=0.2,
-                                                 head_timeout_s=0.25, head_max_rate=0.5)
-        np.testing.assert_array_equal(policy.head.set(1, 1), [0.3, 0.2])
-        self.assertEqual((policy.head.pitch_min, policy.head.timeout_s, policy.head.max_rate), (-0.1, 0.25, 0.5))
+    def test_reset_centers(self):
+        policy, _, _ = self.make_policy()
+        policy.head.set(0.8, 0.5)
         policy.inference()
         self.assertTrue(policy.head.engaged)
         policy.reset()
@@ -382,7 +380,7 @@ class HeadTaskTest(unittest.TestCase):
         head = self.make_policy()[0].head
         self.assertEqual(dict(yaw_max=head.yaw_max, pitch_min=head.pitch_min, pitch_max=head.pitch_max),
                          DEFAULT_HEAD_LIMITS)
-        self.assertEqual((head.max_rate, head.timeout_s), (DEFAULT_HEAD_RATE, DEFAULT_HEAD_TIMEOUT_S))
+        self.assertEqual((head.max_rate, head.timeout_s), (DEFAULT_HEAD_RATE, DEFAULT_TIMEOUT_S))
 
     def test_fall_stop_while_head_is_commanded(self):
         policy, controller, _ = self.make_policy()
@@ -396,6 +394,66 @@ class HeadTaskTest(unittest.TestCase):
     def test_walk_forward_has_no_head_input(self):
         policy, _, _ = self.make_policy("booster8_walk_forward")
         self.assertFalse(hasattr(policy, "head"))
+
+
+@requires(all(importlib.util.find_spec(name) for name in ("mujoco", "mjlab", "booster_mjlab", "onnxruntime")),
+          "needs mujoco, mjlab and onnxruntime (run through ./b8)")
+class HeadScriptSimTest(unittest.TestCase):
+    """`./b8 sim --head-script` scores what was commanded, so a lost head command is a FAIL."""
+
+    def sim(self, *argv):
+        """Returns the exit code, the ok column of the head segments, and stderr."""
+        sys.path.insert(0, str(ROOT / "deploy"))
+        import sim_walk_forward
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "argv", ["sim_walk_forward.py", str(CHECKPOINT), *argv]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                self.assertRaises(SystemExit) as end:
+            sim_walk_forward.main()
+        _, _, table = out.getvalue().partition("  head segment ")
+        rows = table.partition("  head yaw:")[0].splitlines()[1:]
+        return end.exception.code, [row.split()[-1] for row in rows], err.getvalue()
+
+    def test_held_commands_pass(self):
+        # 0.83 s starts the later segments between two provider updates.
+        self.assertEqual(self.sim("--head-script", "0.83:-; 3:0.8,0; 3:-0.8,0.2; 0.7:-; 3:2,0; 3:-")[:2],
+                         (0, ["-", "yes", "yes", "-", "yes", "yes"]))
+
+    def test_command_timeout_fails(self):
+        self.assertEqual(self.sim("--head-script", "4:0.8,0", "--timeout", "0.05")[:2], (1, ["NO"]))
+
+    def test_dropout_that_recovers_before_the_segment_ends_fails(self):
+        send = HeadCommandInput.set
+
+        def lossy(head, *angles):
+            if not 1.0 <= head.clock() < 1.7:
+                send(head, *angles)
+
+        with mock.patch.object(HeadCommandInput, "set", lossy):
+            self.assertEqual(self.sim("--head-script", "5:0.8,0; 3:-0.1,0")[:2], (1, ["NO", "yes"]))
+
+    def test_command_that_never_reaches_head_control_fails(self):
+        with mock.patch.object(HeadCommandInput, "set", lambda head, *angles: None):
+            self.assertEqual(self.sim("--head-script", "4:0.8,0; 3:0,0; 3:-")[:2], (1, ["NO", "NO", "yes"]))
+
+    def test_measured_head_that_does_not_follow_fails(self):
+        step = HeadControl.step
+
+        def stuck(control, *args):
+            targets = step(control, *args)
+            targets[control.index] = control.default
+            return targets
+
+        with mock.patch.object(HeadControl, "step", stuck):
+            self.assertEqual(self.sim("--head-script", "4:0.8,0")[:2], (1, ["NO"]))
+
+    def test_segments_too_short_to_reach_their_target_are_rejected(self):
+        for script, needed in [("1.8:0.8,0", "1.8"), ("3:0.8,0; 2.5:-0.8,0", "2.6"), ("3:0.8,0; 0.1:-; 2.5:-0.8,0", "2.6"),
+                               ("3:0,0.5; 1.5:0,0", "1.5"), ("1:0,0", "1")]:
+            with self.subTest(script=script):
+                code, rows, err = self.sim("--head-script", script)
+                self.assertEqual((code, rows), (2, []))
+                self.assertIn(f"needs more than {needed} s", err)
 
 
 if __name__ == "__main__":

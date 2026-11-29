@@ -26,17 +26,20 @@ import time
 
 import numpy as np
 
+if __package__:
+    from .velocity_command import ACTIVE, DEFAULT_TIMEOUT_S, STOPPED, TIMEOUT, WAITING
+else:
+    from velocity_command import ACTIVE, DEFAULT_TIMEOUT_S, STOPPED, TIMEOUT, WAITING
+
 DEFAULT_HEAD_LIMITS = dict(yaw_max=0.8, pitch_min=-0.2, pitch_max=0.5)  # rad; joints: +-1.0, [-0.349, 0.855]
 DEFAULT_HEAD_RATE = 1.0  # rad/s
-DEFAULT_HEAD_TIMEOUT_S = 0.5
-WAITING, ACTIVE, TIMEOUT, STOPPED = "waiting", "active", "timeout", "stopped"  # as in velocity_command
 HEAD_JOINTS = ("Head_Yaw", "Head_Pitch")
 CENTERED_POS, CENTERED_VEL = 0.1, 0.5  # rad, rad/s: the measured head counts as back at the default pose
 
 
 class HeadCommandInput:
     def __init__(self, yaw_max=DEFAULT_HEAD_LIMITS["yaw_max"], pitch_min=DEFAULT_HEAD_LIMITS["pitch_min"],
-                 pitch_max=DEFAULT_HEAD_LIMITS["pitch_max"], timeout_s=DEFAULT_HEAD_TIMEOUT_S,
+                 pitch_max=DEFAULT_HEAD_LIMITS["pitch_max"], timeout_s=DEFAULT_TIMEOUT_S,
                  max_rate=DEFAULT_HEAD_RATE, clock=time.monotonic):
         values = (yaw_max, pitch_min, pitch_max, timeout_s, max_rate)
         if not all(math.isfinite(v) for v in values) or yaw_max < 0 or pitch_min > 0 or pitch_max < 0 \

@@ -33,7 +33,7 @@ from booster_deploy.robots.k1 import K1_CFG
 from booster_deploy.utils.isaaclab.configclass import configclass
 from booster_deploy.utils.registry import register_task
 
-from .head_command import DEFAULT_HEAD_LIMITS, DEFAULT_HEAD_RATE, DEFAULT_HEAD_TIMEOUT_S, HeadCommandInput, HeadControl
+from .head_command import HeadCommandInput, HeadControl
 from .k1_policy import K1Policy, mjlab_to_booster_joint_name, projected_gravity, walk_forward_command
 from .velocity_command import (DEFAULT_LIMITS, DEFAULT_MAX_LIN_ACCEL, DEFAULT_MAX_YAW_ACCEL, DEFAULT_TIMEOUT_S,
                                ScriptedProvider, VelocityCommandInput, WAITING, parse_script)
@@ -175,9 +175,7 @@ class DynamicVelocityPolicy(WalkForwardPolicy):
             self.script = ScriptedProvider(parse_script(cfg.script), controller.cfg.policy_dt)
         if cfg.command_provider is not None:
             cfg.command_provider(self.commands)
-        self.head = HeadCommandInput(yaw_max=cfg.head_yaw_max, pitch_min=cfg.head_pitch_min,
-                                     pitch_max=cfg.head_pitch_max, timeout_s=cfg.head_timeout_s,
-                                     max_rate=cfg.head_max_rate)
+        self.head = HeadCommandInput()
         self.head_control = HeadControl(self.policy, self.head)
         if cfg.head_provider is not None:
             cfg.head_provider(self.head)
@@ -244,12 +242,6 @@ class DynamicVelocityPolicyCfg(PolicyCfg):
     max_yaw_accel: float = DEFAULT_MAX_YAW_ACCEL
     # Called once as command_provider(VelocityCommandInput) when the policy is built.
     command_provider: Callable | None = None
-    # Head command limits (rad from the default pose, rad/s), defaults shared with `./b8 sim --head-script`.
-    head_yaw_max: float = DEFAULT_HEAD_LIMITS["yaw_max"]
-    head_pitch_min: float = DEFAULT_HEAD_LIMITS["pitch_min"]
-    head_pitch_max: float = DEFAULT_HEAD_LIMITS["pitch_max"]
-    head_timeout_s: float = DEFAULT_HEAD_TIMEOUT_S
-    head_max_rate: float = DEFAULT_HEAD_RATE
     # Called once as head_provider(HeadCommandInput) when the policy is built.
     head_provider: Callable | None = None
     # Simulated provider for testing, e.g. "2:0,0,0; 5:0.3,0,0; 5:0,0,0.5; 3:-" (see velocity_command.parse_script).

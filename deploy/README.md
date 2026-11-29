@@ -160,7 +160,7 @@ head.set(head_yaw, head_pitch)   # repeat faster than every 0.5 s, e.g. at 10 Hz
 head.stop()                      # center the head
 ```
 
-- Limits: yaw ±0.8 rad, pitch [-0.2, 0.5] rad, 1.0 rad/s (`head_*` in the config). Non-finite
+- Limits: yaw ±0.8 rad, pitch [-0.2, 0.5] rad, 1.0 rad/s (fixed in `head_command.py`). Non-finite
   input is rejected and centers the head.
 - After 0.5 s without a command, or after `stop()`, the head ramps back to the default pose.
 - The two head joint targets replace the policy's. Meanwhile, and until the measured head is
@@ -173,6 +173,9 @@ head.stop()                      # center the head
 ./b8 sim checkpoints/hw3_ckpt2_tall.onnx --script "2:0,0,0; 4:0.3,0,0; 19:0,0,0" \
   --head-script "7.5:0,0; 4:0.8,0; 4:-0.8,0; 4:0.8,0; 4:-"                                # walk, stop, sweep
 ```
+
+Each commanded segment must be longer than its ramp at 1.0 rad/s plus 1 s, or the script is
+rejected. It fails unless the command is held throughout and the head reaches it.
 
 In simulation neither falls: maximum trunk tilt is 1.8° standing (1.9° without head motion)
 and 6.9° for walk-stop-sweep (6.7° without head motion; the maximum is during the walk).
