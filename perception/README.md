@@ -177,7 +177,8 @@ follow-ups. It is plain Python (no ROS, sockets, threads or clock reads);
 - **Several people** never block the search or the resume. Of those confirmed, it
   picks the one nearest the last-seen heading, or nearest straight ahead if
   nobody has been seen yet. `FOUND` and `TRACK` then stay with that person while
-  they are visible.
+  they are visible. If they go missing for over 0.5 s in `FOUND`, it goes back to
+  `HEAD_SEARCH` if it was searching, otherwise to `WAIT`.
 - **Head and body move separately**, except in `FOUND`. A head that cannot
   center holds the body still (the turn is not counted) and never leads to
   `TRACK`.
@@ -201,7 +202,7 @@ in `COAST`, `BODY_SEARCH` and `FOUND`), `head_yaw` (within +-0.8), `head_pitch`,
 `target_bearing`. In `TRACK` the caller uses its own velocity and may walk; the
 head stays centered.
 
-Settings (`SearchSettings`, main ones; the rest are commented in the code):
+Settings (`SearchSettings`, main ones; the rest are in the code):
 `search_delay_s` 10, `budget_s` 90, `coast_s` 0.5, `stale_s` 0.5, `min_score` 0.6,
 `confirm_frames` 5, `head_angles` (0, 0.4, 0.8), `head_rate` 0.8, `dwell_s` 0.6,
 `dwell_max_s` 2, `head_timeout_s` 4, `turn_rate` 0.6, `max_turns` 3.
