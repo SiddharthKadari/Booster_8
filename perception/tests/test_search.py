@@ -10,7 +10,6 @@ from booster8_perception.search import Frame, PersonSearch, SearchSettings, Stat
 
 DT = 0.02
 WIDTH, FX = 640, 480.0  # about 67 degrees across
-HFOV = 2 * math.atan2(WIDTH / 2, FX)
 SEARCHING = (State.HEAD_SEARCH, State.BODY_SEARCH)
 MOVING = (State.COAST, State.BODY_SEARCH, State.FOUND)
 LIMIT = 0.8
@@ -24,7 +23,7 @@ class Person:
 class Sim:
     """Closed loop at 50 Hz with 15 fps frames that arrive 0.1 s late; checks the safety rules on every step."""
 
-    def __init__(self, yaw=0.0, use_fx=True, latency=0.1, fps=15, **settings):
+    def __init__(self, yaw=0.0, latency=0.1, fps=15, **settings):
         self.search = PersonSearch(SearchSettings(**settings))
         self.t = 100.0
         self.yaw, self.rate = yaw, 0.0  # true, unwrapped
@@ -33,7 +32,7 @@ class Sim:
         self.head_stuck = self.body_stuck = self.camera_off = False
         self.frames = []  # taken but not delivered yet
         self.frame, self.next_frame = None, self.t
-        self.use_fx, self.latency, self.fps = use_fx, latency, fps
+        self.latency, self.fps = latency, fps
         self.overrides = {}
         self.out = None
         self.log = []
@@ -49,11 +48,11 @@ class Sim:
 
     def step(self):
         self.t += DT
+        assert self.t < 1000, f"stuck in {self.out.state}"
         if self.t >= self.next_frame and not self.camera_off:
             self.next_frame += 1 / self.fps
-            lens = dict(fx=FX) if self.use_fx else dict(hfov=HFOV)
-            self.frames.append(Frame(self.t, self.detections(), WIDTH, head_yaw=self.head,
-                                     body_yaw=wrap(self.yaw), **lens))
+            self.frames.append(Frame(self.t, self.detections(), WIDTH, FX, head_yaw=self.head,
+                                     body_yaw=wrap(self.yaw)))
         while self.frames and self.frames[0].time <= self.t - self.latency:
             self.frame = self.frames.pop(0)
         kwargs = dict(frame=self.frame, head_yaw=self.head, head_pitch=0.0, joint_time=self.t,
@@ -73,7 +72,7 @@ class Sim:
                 assert o.head_yaw == 0 and not head_moved and abs(self.head) <= 0.1
             elif o.state is not State.FOUND and head_moved:
                 assert abs(self.rate) < 0.1  # the body has settled
-        assert o.yaw_rate == 0 or (o.state in MOVING and not o.stale and not o.ambiguous)
+        assert o.yaw_rate == 0 or (o.state in MOVING and not o.stale)
         if before is not None:
             assert abs(o.head_yaw - before.head_yaw) <= 0.8 * DT + 1e-9
         self.log.append((self.t, o, self.yaw))
@@ -129,9 +128,8 @@ class Sim:
         return seen
 
 
-@pytest.mark.parametrize("use_fx", [True, False])
-def test_no_search_before_ten_seconds_and_coast_fades(use_fx):
-    sim = Sim(use_fx=use_fx).lose()
+def test_no_search_before_ten_seconds_and_coast_fades():
+    sim = Sim().lose()
     sim.until(State.COAST, timeout=1)
     rates = [sim.out.yaw_rate]
     while sim.step().state is State.COAST:
@@ -191,7 +189,7 @@ def test_body_turn_ends_on_measured_yaw_across_wrap(yaw, side):
 def test_slow_body_turns_until_the_measured_yaw_not_for_a_time():
     sim = Sim().searching(State.BODY_SEARCH).turning()
     sim.body_stuck = True
-    sim.run(8)
+    sim.run(30)
     assert sim.out.state is State.BODY_SEARCH and sim.out.yaw_rate == 0.6
     sim.body_stuck = False
     sim.run(2)
@@ -226,6 +224,7 @@ def test_found_with_the_head_turned_turns_the_right_way_and_resumes(side, yaw):
     sim.people = [Person(heading, 7)]
     o = sim.until(State.FOUND)
     assert sim.head * side > 0.2 and o.yaw_rate == 0.6 * side
+    assert o.target_id == 7 and o.target_bearing == pytest.approx(1.1 * side, abs=0.03)
     o = sim.until(State.TRACK, timeout=10)
     assert o.target_id == 7 and abs(wrap(heading - sim.yaw)) < 0.25 and abs(sim.head) < 0.15
     sim.run(3)
@@ -297,25 +296,29 @@ def test_changing_ids_still_match_by_bearing():
     assert sim.until(State.TRACK, timeout=10).target_id == 5
 
 
-@pytest.mark.parametrize("state", [State.COAST, State.WAIT, State.HEAD_SEARCH, State.BODY_SEARCH])
+@pytest.mark.parametrize("state", [State.COAST, State.WAIT])
 def test_original_id_returns_to_track_at_once(state):
     sim = Sim(latency=0.0)
     sim.lose().until(state)
-    if state is State.BODY_SEARCH:
-        sim.turning()  # head centered
     sim.people = [Person(sim.yaw + sim.head, 1, score=0.3), Person(sim.yaw + sim.head + 0.2, 8)]
     sim.until(State.TRACK, timeout=0.15)
     assert sim.out.target_id == 1
 
 
-def test_original_id_with_the_head_turned_goes_through_found():
-    sim = Sim(latency=0.0).searching()
-    while abs(sim.head) < 0.75:
-        sim.step()
-    sim.people = [Person(sim.yaw + 0.8, 1, score=0.3), Person(sim.yaw + 1.2, 8)]
-    assert sim.until(State.FOUND, timeout=0.15).yaw_rate == 0.6
+@pytest.mark.parametrize("state", SEARCHING)
+def test_original_id_needs_five_good_frames_while_searching(state):
+    sim = Sim(latency=0.0).searching(state)
+    if state is State.BODY_SEARCH:
+        sim.turning()  # head centered
+    p = Person(sim.yaw + 0.3, 1, score=0.3)
+    sim.people = [p]
+    sim.run(0.7)
+    assert sim.out.state is state
+    p.score = 0.9
+    start = sim.t
+    sim.until(State.FOUND, timeout=1)
+    assert sim.t - start > 4 / 15
     assert sim.until(State.TRACK, timeout=10).target_id == 1
-    assert abs(sim.head) <= 0.1 and not sim.out.ambiguous
 
 
 def test_head_and_body_motion_are_kept_apart():
@@ -335,14 +338,36 @@ def test_head_and_body_motion_are_kept_apart():
     assert abs(sim.rate) < 0.1
 
 
-def test_head_that_cannot_center_skips_the_turn():
-    sim = Sim().searching()
+def off_center(sim):
     while abs(sim.head) < 0.75:
         sim.step()
     sim.head_stuck = True
+    return sim
+
+
+def test_head_that_cannot_center_holds_the_body_until_the_budget():
+    sim = off_center(Sim().searching())
+    began = sim.lost_at + 10
     start = len(sim.log)
     sim.until(State.GIVE_UP)
+    assert sim.t - began == pytest.approx(90, abs=0.3)
     assert all(o.yaw_rate == 0 for _, o, _ in sim.log[start:])
+    assert sim.states()[-2:] == [State.BODY_SEARCH, State.GIVE_UP] and sim.states().count(State.BODY_SEARCH) == 1
+
+
+def test_turn_held_for_the_head_is_not_counted():
+    sim = off_center(Sim(max_turns=1).searching())
+    sim.until(State.BODY_SEARCH)
+    sim.run(6)
+    assert sim.out.state is State.BODY_SEARCH and sim.out.yaw_rate == 0
+    sim.people = [Person(sim.yaw + sim.head, 9)]
+    sim.until(State.FOUND, timeout=1)
+    sim.people, sim.head_stuck = [], False
+    assert sim.until(State.HEAD_SEARCH, State.GIVE_UP).state is State.HEAD_SEARCH
+    assert sim.until(State.BODY_SEARCH, State.GIVE_UP).state is State.BODY_SEARCH
+    assert sim.turning().out.yaw_rate
+    sim.until(State.HEAD_SEARCH)
+    assert sim.until(State.BODY_SEARCH, State.GIVE_UP).state is State.GIVE_UP
 
 
 @pytest.mark.parametrize("joint", ["yaw", "pitch"])
@@ -374,62 +399,145 @@ def test_bystander_does_not_replace_the_target_in_track_or_coast():
         pass
 
 
-def two_people(sim):
-    return [Person(sim.yaw + sim.head + 0.25, 11), Person(sim.yaw + sim.head - 0.25, 12)]
-
-
-@pytest.mark.parametrize("state", [State.WAIT, State.HEAD_SEARCH, State.BODY_SEARCH])
-def test_ambiguous_holds_still_until_one_is_left(state):
-    sim = Sim().searching(state) if state is not State.WAIT else Sim().lose()
-    sim.run(1.5)
-    sim.people = two_people(sim)
-    if state is State.BODY_SEARCH:
-        for p in sim.people:
-            p.heading += 0.2
-    sim.run(1.0)
-    assert sim.out.ambiguous and sim.out.state is state
-    held = sim.out.head_yaw
-    sim.run(5)
-    assert sim.out.ambiguous and sim.out.head_yaw == held and sim.out.yaw_rate == 0
-    gone = sim.people.pop(0)
-    sim.run(0.2)  # briefly missing: not enough to choose the other one
-    sim.people.append(gone)
+@pytest.mark.parametrize("seen_in_wait", [False, True])  # frames from before Track must not count
+def test_bystander_is_accepted_in_wait_after_coast(seen_in_wait):
+    sim = Sim()
+    p = sim.track(0.1)
+    other = Person(sim.yaw - 0.2, 2)
+    if seen_in_wait:
+        sim.people = []
+        sim.until(State.WAIT)
+        sim.people = [other]
+        sim.run(0.26)
+    sim.people = [p, other]
+    assert sim.until(State.TRACK, State.FOUND).state is State.TRACK
     sim.run(1)
-    assert sim.out.ambiguous and sim.out.state is state
-    sim.people.remove(gone)
-    o = sim.until(State.TRACK, timeout=10)
-    assert o.target_id == 12 and not o.ambiguous
-
-
-def test_ambiguous_still_gives_up_on_the_budget():
-    sim = Sim(budget_s=20.0).lose()
-    sim.run(2)
-    sim.people = two_people(sim)
-    sim.until(State.GIVE_UP)
-    assert sim.t - sim.lost_at == pytest.approx(30, abs=0.3)
-    assert not sim.out.ambiguous and State.HEAD_SEARCH not in sim.states()
-
-
-def test_ambiguous_then_nobody_goes_on_searching():
-    sim = Sim().searching()
-    sim.run(0.3)
-    sim.people = two_people(sim)
-    sim.run(2)
-    assert sim.out.ambiguous
-    sim.people = []
-    sim.run(1)
-    assert not sim.out.ambiguous
-    sim.until(State.BODY_SEARCH)
-
-
-def test_second_person_during_found_is_ambiguous():
-    sim = Sim().searching()
-    a, b = Person(sim.yaw + 1.2, 3), Person(sim.yaw + 1.0, 4)
-    sim.people = [a]
+    sim.people = [other]
+    left = sim.t
+    assert sim.until(State.COAST, State.FOUND).state is State.COAST
+    assert sim.until(State.WAIT, State.FOUND).state is State.WAIT
     sim.until(State.FOUND)
-    sim.people = [a, b]
-    sim.run(0.8)
-    assert sim.out.ambiguous and sim.out.state is State.HEAD_SEARCH and sim.out.yaw_rate == 0
+    assert 0.5 + 4 / 15 < sim.t - left < 1.2
+    assert sim.until(State.TRACK, timeout=3).target_id == 2
+
+
+@pytest.mark.parametrize("state", [State.WAIT, *SEARCHING])
+@pytest.mark.parametrize("side", [1, -1])
+def test_several_people_the_one_nearest_the_last_heading_is_chosen(state, side):
+    sim = Sim().lose(0.3 * side)
+    last = sim.yaw + 0.3 * side
+    sim.until(state)
+    sim.run(0.1)
+    if state is State.BODY_SEARCH:
+        sim.turning()  # both are in view then
+    sim.people = [Person(last - 0.3 * side, 11), Person(last + 0.1 * side, 12)]
+    assert sim.until(State.FOUND, timeout=2).target_id == 12
+    assert sim.until(State.TRACK, timeout=10).target_id == 12
+    sim.run(3)
+    assert sim.out.state is State.TRACK and sim.out.target_id == 12
+
+
+@pytest.mark.parametrize("yaw", [0.0, 3.1])
+def test_several_people_nobody_seen_yet_the_one_straight_ahead_is_chosen(yaw):
+    sim = Sim(yaw=yaw)
+    sim.people = [Person(yaw + 0.4, 11), Person(yaw - 0.2, 12)]
+    assert sim.until(State.FOUND, timeout=2).target_id == 12
+    assert sim.until(State.TRACK, timeout=5).target_id == 12
+
+
+def test_several_unconfirmed_people_do_not_block_the_search():
+    sim = Sim().lose()
+    sim.run(2)
+    sim.people = [Person(sim.yaw + 0.2, 11, score=0.5), Person(sim.yaw - 0.2, 12, score=0.5)]
+    sim.until(State.HEAD_SEARCH)
+    assert sim.t - sim.lost_at == pytest.approx(10, abs=0.2)
+
+
+def found(sim):
+    """In Found on ID 9, which needs a long turn."""
+    sim.lose().until(State.HEAD_SEARCH)
+    p = Person(sim.yaw + 1.1, 9)
+    sim.people = [p]
+    sim.until(State.FOUND)
+    return p
+
+
+@pytest.mark.parametrize("track_id", [1, 4])  # the original ID is one of the others now
+def test_another_person_does_not_interrupt_found(track_id):
+    sim = Sim()
+    p = found(sim)
+    sim.people = [Person(p.heading - 0.3, track_id), p]
+    while sim.step().state is State.FOUND:
+        assert sim.out.target_id == 9
+    assert sim.out.state is State.TRACK and sim.out.target_id == 9
+
+
+def test_found_stays_with_the_person_at_a_low_score():
+    sim = Sim()
+    p = found(sim)
+    p.score = 0.2
+    sim.people.append(Person(p.heading - 0.2, 4))
+    while sim.step().state is State.FOUND:
+        assert sim.out.target_id == 9
+    assert sim.out.state is State.TRACK and sim.out.target_id == 9
+
+
+@pytest.mark.parametrize("bystander_too", [False, True])
+def test_found_does_not_switch_when_the_person_is_briefly_hidden(bystander_too):
+    sim = Sim()
+    p = found(sim)
+    other = Person(p.heading - 0.15, 4)
+    sim.people = [p, other]
+    sim.run(0.3)
+    sim.people = [] if bystander_too else [other]
+    sim.run(0.15)
+    sim.people = [other]
+    sim.run(0.15)
+    sim.people = [p, other]
+    while sim.step().state is State.FOUND:
+        assert sim.out.target_id == 9
+    assert sim.out.state is State.TRACK and sim.out.target_id == 9
+
+
+def test_found_does_not_switch_when_people_cross():
+    sim = Sim()
+    p = found(sim)
+    other = Person(p.heading - 0.2, 4)
+    sim.people = [p, other]
+    for _ in range(60):
+        p.heading -= 0.25 * DT
+        other.heading += 0.25 * DT
+        sim.step()
+    while sim.out.state is State.FOUND:
+        assert sim.out.target_id == 9
+        sim.step()
+    assert sim.out.state is State.TRACK and sim.out.target_id == 9
+
+
+def test_found_follows_a_changing_id():
+    sim = Sim()
+    p = found(sim)
+    sim.run(0.2)
+    p.track_id = 20
+    assert sim.until(State.TRACK, timeout=5).target_id == 20
+
+
+def test_reset_in_found_holds_the_head_until_the_body_stops():
+    sim = Sim()
+    found(sim)
+    sim.run(0.4)
+    sim.people, sim.frames = [], []
+    sim.search.reset()
+    head, rate = sim.out.head_yaw, sim.rate
+    assert head > 0.3 and rate > 0.4
+    for _ in range(20):
+        o = sim.step()
+        assert o.state is State.WAIT and o.yaw_rate == 0 and o.head_yaw == head
+    sim.search.reset()  # again, while still holding
+    sim.step()
+    assert sim.out.head_yaw == head
+    sim.run(2)
+    assert sim.out.state is State.WAIT and sim.out.head_yaw == 0
 
 
 def test_losing_the_person_in_found_keeps_the_budget():
@@ -454,26 +562,59 @@ def test_losing_the_person_in_found_before_any_search_waits_again():
     assert sim.until(State.WAIT, State.HEAD_SEARCH).state is State.WAIT
 
 
-@pytest.mark.parametrize("stuck", ["head", "body", "both"])
-def test_stuck_joints_cannot_stall_the_search(stuck):
-    sim = Sim(budget_s=1000.0).searching()
-    sim.head_stuck = stuck != "body"
-    sim.body_stuck = stuck != "head"
+def test_budget_starts_at_found_and_is_not_restarted_before_track():
+    sim = Sim(budget_s=25.0).lose()
+    sim.run(2)
+    start = None
+    while sim.out.state is not State.GIVE_UP:
+        sim.people = [Person(sim.yaw + 0.5, 9)]
+        sim.until(State.FOUND, State.GIVE_UP, timeout=5)
+        start = start or sim.t
+        sim.people = []
+        sim.until(State.WAIT, State.GIVE_UP, timeout=2)
+        for _ in range(200):
+            if sim.step().state is State.GIVE_UP:
+                break
+    assert sim.t - start == pytest.approx(25, abs=0.1)
+    assert State.HEAD_SEARCH not in sim.states()
+
+
+def test_head_search_goes_on_past_angles_the_head_does_not_reach():
+    sim = Sim().searching()
+    sim.head_stuck = True  # centered
+    start, began = len(sim.log), sim.t
+    sim.until(State.BODY_SEARCH)
+    assert sim.t - began == pytest.approx(0.6 + 4 * 4, abs=0.5)
+    commanded = {round(o.head_yaw, 6) for _, o, _ in sim.log[start:]}
+    assert {0.4, 0.8, -0.4, -0.8} <= commanded
+
+
+def test_stuck_body_turn_gives_up_on_the_budget():
+    sim = Sim().searching()
+    sim.body_stuck = True
     start = sim.t
-    sim.until(State.GIVE_UP)
-    assert sim.t - start < 180
-    assert sim.states().count(State.BODY_SEARCH) == 3
+    sim.until(State.BODY_SEARCH)
+    sim.turning()
+    while sim.step().state is State.BODY_SEARCH:
+        assert sim.out.yaw_rate == 0.6
+    assert sim.out.state is State.GIVE_UP and sim.out.yaw_rate == 0
+    assert sim.t - start == pytest.approx(90, abs=0.1)
 
 
 @pytest.mark.parametrize("state", [State.WAIT, State.HEAD_SEARCH])
-def test_stuck_body_in_found_gives_up(state):
+def test_stuck_body_in_found_gives_up_on_the_budget(state):
     sim = Sim()
     sim.lose().until(state)
+    start = sim.t
     sim.body_stuck = True
     sim.people = [Person(sim.yaw + 0.5, 9)]
-    start = sim.t
-    sim.until(State.GIVE_UP)
-    assert sim.t - start < 125
+    sim.until(State.FOUND)
+    if state is State.WAIT:
+        start = sim.t
+    while sim.step().state is State.FOUND:
+        pass
+    assert sim.out.state is State.GIVE_UP and sim.out.yaw_rate == 0
+    assert sim.t - start == pytest.approx(90, abs=0.1)
 
 
 NAN, INF = math.nan, math.inf
@@ -502,7 +643,7 @@ def test_bad_input_stops_and_pauses(state, bad):
     elif bad == "box":
         sim.overrides = dict(frame=Frame(sim.t, [Detection(0, "person", 0.9, (NAN, 0, 1, 1), 1)], WIDTH, fx=FX))
     elif bad == "camera model":
-        sim.overrides = dict(frame=Frame(sim.t, [], WIDTH))
+        sim.overrides = dict(frame=Frame(sim.t, [], WIDTH, fx=0.0))
     else:
         sim.overrides = bad
     if bad != "camera" and state is State.TRACK:

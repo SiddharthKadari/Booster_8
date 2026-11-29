@@ -5,7 +5,7 @@ per control cycle with the time and its latest measurements, and gets back the
 state, a velocity command and head targets. Not connected to the robot yet.
 
     search = PersonSearch()
-    out = search.step(now, frame=Frame(t, tracker.update(...), width=640, hfov=1.2, head_yaw=...),
+    out = search.step(now, frame=Frame(t, tracker.update(...), width=640, fx=480, head_yaw=...),
                       head_yaw=..., head_pitch=..., joint_time=..., body_yaw=..., body_time=...,
                       track_yaw_rate=...)
     if out.state is State.TRACK:
@@ -56,7 +56,6 @@ class SearchSettings:
 
     turn_rate: float = 0.6  # rad/s; 0.3 barely turns the default policy
     turn_angle: float = math.pi / 2
-    turn_timeout_s: float = 15.0  # per body turn, and per Found turn
     settle_s: float = 0.5
     max_turns: int = 3
 
@@ -83,7 +82,7 @@ class SearchSettings:
 
 @dataclass(frozen=True)
 class Frame:
-    """One camera frame's `Tracker` output. Give the camera as hfov (radians) or fx (pixels).
+    """One camera frame's `Tracker` output. `fx` and `cx` are in pixels.
 
     head_yaw/body_yaw are the readings from when the frame was taken; without
     them the current readings are used. `cx` defaults to the image center.
@@ -92,25 +91,21 @@ class Frame:
     time: float
     detections: Sequence[Detection]
     width: float
-    hfov: float | None = None
-    fx: float | None = None
+    fx: float
     cx: float | None = None
     head_yaw: float | None = None
     body_yaw: float | None = None
 
     def valid(self):
-        numbers = [self.time, self.width]
-        numbers += [v for v in (self.hfov, self.fx, self.cx, self.head_yaw, self.body_yaw) if v is not None]
+        numbers = [self.time, self.width, self.fx]
+        numbers += [v for v in (self.cx, self.head_yaw, self.body_yaw) if v is not None]
         for d in self.detections:
             numbers += [d.confidence, *d.xyxy]
-        if not _finite(*numbers) or self.width <= 0:
-            return False
-        return self.fx > 0 if self.fx is not None else self.hfov is not None and 0 < self.hfov < math.pi
+        return _finite(*numbers) and self.width > 0 and self.fx > 0
 
     def camera_bearing(self, detection):
-        fx = self.fx if self.fx is not None else self.width / 2 / math.tan(self.hfov / 2)
         cx = self.cx if self.cx is not None else self.width / 2
-        return -math.atan2((detection.xyxy[0] + detection.xyxy[2]) / 2 - cx, fx)
+        return -math.atan2((detection.xyxy[0] + detection.xyxy[2]) / 2 - cx, self.fx)
 
 
 @dataclass(frozen=True)
@@ -121,9 +116,8 @@ class SearchOutput:
     yaw_rate: float
     head_yaw: float
     head_pitch: float
-    ambiguous: bool  # several people in view: holding still, not choosing one
     stale: bool  # stale or invalid input: holding still, search paused
-    target_id: int | None  # track ID being followed
+    target_id: int | None  # track ID being followed; in Found, of the person being turned toward
     target_bearing: float | None  # body bearing of the person, in Track and Found
 
 
@@ -164,6 +158,8 @@ class PersonSearch:
     def __init__(self, settings=None):
         self.settings = settings or SearchSettings()
         self._head_yaw = self._head_pitch = None  # last commanded
+        self.state = State.WAIT
+        self._settle_left = 0.0
         self.reset()
 
     def reset(self):
@@ -172,7 +168,6 @@ class PersonSearch:
         Also call it whenever the Tracker is reset, because its IDs start again.
         The head command is kept so that the head does not jump.
         """
-        self.state = State.WAIT
         self._now = None  # caller's time at the last step
         self._clock = 0.0
         self._frame_time = None
@@ -182,11 +177,9 @@ class PersonSearch:
         self._last_seen = 0.0
         self._side = 1.0  # side the person was last seen on
         self._coast_rate = 0.0
+        self._enter(State.WAIT)
         self._start_new_search()
         self._clear_sightings()
-        self._ambiguous = False
-        self._settle_left = 0.0
-        self._enter(State.WAIT)
 
     def step(self, now, *, frame, head_yaw, head_pitch, joint_time, body_yaw, body_time, track_yaw_rate=0.0):
         """Advance to time `now`.
@@ -214,7 +207,8 @@ class PersonSearch:
         yaw_rate, head_target = self._act(min(dt, self.settings.stale_s), turned, head_yaw, head_pitch)
         head_step = self.settings.head_rate * min(dt, _MAX_HEAD_DT_S)
         self._head_yaw = _clamp(_approach(self._head_yaw, head_target, head_step), self.settings.head_yaw_limit)
-        self._head_pitch = _approach(self._head_pitch, 0.0, head_step)
+        pitch_target = self._head_pitch if self._settle_left > 0 else 0.0
+        self._head_pitch = _approach(self._head_pitch, pitch_target, head_step)
         return self._output(yaw_rate, stale=False)
 
     # Input checks
@@ -251,9 +245,8 @@ class PersonSearch:
     # Seeing people
 
     def _clear_sightings(self):
-        self._sightings = []
-        self._single_frames = 0  # consecutive frames with exactly one person
-        self._empty_frames = 0  # consecutive frames with nobody
+        if self.state is not State.FOUND:  # Found keeps its person, and no longer counts frames
+            self._sightings = []
 
     def _see(self, now, frame, head_yaw, head_pitch, body_yaw, track_yaw_rate):
         """Update the target and the sightings from a new frame."""
@@ -262,28 +255,31 @@ class PersonSearch:
         head = head_yaw if frame.head_yaw is None else frame.head_yaw
         body = body_yaw if frame.body_yaw is None else frame.body_yaw
         seen_at = self._clock - max(0.0, now - frame.time)
-        target, people = None, []
+        boxes, people = [], []
         for d in frame.detections:
             if d.class_name != "person" or d.track_id is None:
                 continue
             bearing = head + frame.camera_bearing(d)
             s = _Sighting(wrap(body + bearing), bearing, d.track_id)
-            if d.track_id == self._target_id:
-                target = s
+            boxes.append(s)
             if d.confidence >= self.settings.min_score:
                 people.append(s)
 
-        if target is not None:  # the original ID: back to Track at once, through Found if the head is turned
+        if self.state is State.FOUND:  # stay with the chosen person, at any score
+            self._found_in_view = any(s is self._found for s in self._match(boxes))
+            if self._found_in_view:
+                self._seen(self._found, seen_at)
+            return
+        target = next((s for s in boxes if s.track_id == self._target_id), None)
+        if target is not None and self.state in (State.TRACK, State.COAST, State.WAIT):
             self._seen(target, seen_at)
             if self.state is State.TRACK:
                 return
             if self._head_centered(head_yaw, head_pitch):
                 self._enter(State.TRACK)
-                return
-            self._match(people)
-            if self.state is not State.FOUND:
+            else:
+                self._found, self._sightings = target, boxes
                 self._enter(State.FOUND)
-            self._found, self._found_in_view = target, True
             return
         if self.state is State.TRACK:
             rate = track_yaw_rate if _finite(track_yaw_rate) else 0.0
@@ -292,53 +288,36 @@ class PersonSearch:
         if self.state is State.COAST:
             return  # only the original ID counts here
 
-        self._match(people)
-        if self.state is State.FOUND:
-            s = self._found_sighting()
-            self._found_in_view = s is not None
-            if s is not None:
-                self._seen(s, seen_at)
-            if sum(c.count >= self.settings.confirm_frames for c in self._sightings) > 1:
-                self._ambiguous = True
-                self._resume_search()
-            return
-
-        sure = [s for s in self._sightings if s.count >= self.settings.confirm_frames]
-        if len(people) > 1 and sure:
-            self._ambiguous = True
-        elif self._empty_frames >= self.settings.confirm_frames:
-            self._ambiguous = False
-        elif sure and self._single_frames >= self.settings.confirm_frames:
-            self._found = sure[0]
-            self._seen(sure[0], seen_at)
+        sure = [s for s in self._match(people) if s.count >= self.settings.confirm_frames]
+        if sure:
+            expected = body if self._heading is None else self._heading
+            self._found = min(sure, key=lambda s: abs(wrap(s.heading - expected)))
+            self._seen(self._found, seen_at)
             self._enter(State.FOUND)
 
     def _match(self, people):
-        """Continue each earlier sighting with the nearest person; sightings without one are dropped."""
-        self._single_frames = self._single_frames + 1 if len(people) == 1 else 0
-        self._empty_frames = self._empty_frames + 1 if not people else 0
-        pairs = sorted(((abs(wrap(p.heading - s.heading)), i, j)
-                        for i, s in enumerate(self._sightings) for j, p in enumerate(people)))
+        """Continue each earlier sighting with the nearest person. Returns the sightings in this frame.
+
+        Sightings without a person are dropped, except in Found: there they are
+        kept, and track IDs go before distance, so that another person close by
+        is not taken for the chosen one.
+        """
+        found = self.state is State.FOUND
+        pairs = sorted((not (found and p.track_id == s.track_id), abs(wrap(p.heading - s.heading)), i, j)
+                       for i, s in enumerate(self._sightings) for j, p in enumerate(people))
         old_used, new_used = set(), set()
         matched = list(people)
-        for distance, i, j in pairs:
-            if distance > self.settings.match_rad or i in old_used or j in new_used:
+        for by_heading, distance, i, j in pairs:
+            if (by_heading and distance > self.settings.match_rad) or i in old_used or j in new_used:
                 continue
             old_used.add(i)
             new_used.add(j)
             s, p = self._sightings[i], people[j]
             s.heading, s.bearing, s.track_id, s.count = p.heading, p.bearing, p.track_id, s.count + 1
             matched[j] = s
-        self._sightings = matched
-
-    def _found_sighting(self):
-        """The Found person in the newest frame: the same sighting, or else the nearest one by bearing."""
-        if not any(s is self._found for s in self._sightings):
-            near = [s for s in self._sightings if abs(wrap(s.heading - self._heading)) <= self.settings.match_rad]
-            if not near:
-                return None
-            self._found = min(near, key=lambda s: abs(wrap(s.heading - self._heading)))
-        return self._found
+        missing = [s for i, s in enumerate(self._sightings) if i not in old_used] if found else []
+        self._sightings = matched + missing
+        return matched
 
     def _seen(self, sighting, seen_at):
         self._heading = sighting.heading
@@ -350,7 +329,7 @@ class PersonSearch:
 
     def _enter(self, state):
         previous, self.state = self.state, state
-        self._elapsed = 0.0  # time in the current phase; does not run while ambiguous
+        self._elapsed = 0.0  # time in the current phase
         if state is State.TRACK:
             self._start_new_search()
             self._clear_sightings()
@@ -360,27 +339,24 @@ class PersonSearch:
             self._index = 0
             self._arrived = False
         elif state is State.BODY_SEARCH:
-            self._turns += 1
             self._turn_side = self._side
             self._turned = 0.0
             self._phase = "center"
         elif state is State.FOUND:
             self._found_in_view = True
             self._found_turning = True
+            self._found_resume = State.HEAD_SEARCH if previous in (State.HEAD_SEARCH, State.BODY_SEARCH) else State.WAIT
+            if self._search_start is None:
+                self._search_start = self._clock
         if previous is State.FOUND:
             self._settle_left = self.settings.settle_s  # hold the head until the body has come to rest
+            self._clear_sightings()
         elif state is State.FOUND:
             self._settle_left = 0.0
-        if state in (State.TRACK, State.FOUND, State.GIVE_UP):
-            self._ambiguous = False
 
     def _start_new_search(self):
-        self._search_start = None  # clock time the search began
+        self._search_start = None  # clock time the search, or a Found before it, began
         self._turns = 0
-
-    def _resume_search(self):
-        """Back from Found: the search it interrupted (budget and turns kept), or Wait if none had started."""
-        self._enter(State.WAIT if self._search_start is None else State.HEAD_SEARCH)
 
     def _missing(self):
         return self._clock - self._last_seen
@@ -395,21 +371,13 @@ class PersonSearch:
         s = self.settings
         if self.state is State.COAST and self._missing() > s.coast_s:
             self._enter(State.WAIT)
-        if self.state is State.FOUND:
-            self._elapsed += dt
-            if self._missing() > s.coast_s:
-                self._resume_search()
-            elif self._elapsed > s.turn_timeout_s:  # the body is not getting there
-                if self._search_start is None:
-                    self._search_start = self._clock
-                self._clear_sightings()
-                self._resume_search()
+        if self.state is State.FOUND and self._missing() > s.coast_s:
+            self._enter(self._found_resume)  # budget and turns kept
         if self.state is State.WAIT and self._missing() >= s.search_delay_s:
             if self._search_start is None:
                 self._search_start = self._clock
-            if not self._ambiguous:
-                self._enter(State.HEAD_SEARCH)
-        if (self.state in (State.WAIT, State.HEAD_SEARCH, State.BODY_SEARCH) and self._search_start is not None
+            self._enter(State.HEAD_SEARCH)
+        if (self.state is not State.GIVE_UP and self._search_start is not None
                 and self._clock - self._search_start >= s.budget_s):
             self._enter(State.GIVE_UP)
 
@@ -421,8 +389,6 @@ class PersonSearch:
             self._turned += turned  # also while holding: the body may still be coming to rest
         if self._settle_left > 0 and self.state is not State.TRACK:
             self._settle_left -= dt
-            return 0.0, self._head_yaw
-        if self._ambiguous:
             return 0.0, self._head_yaw
         if self.state is State.HEAD_SEARCH:
             self._act_head_search(dt, head_yaw)
@@ -458,11 +424,10 @@ class PersonSearch:
         self._elapsed += dt
         if self._phase == "center":
             if self._head_centered(head_yaw, head_pitch):
-                self._phase, self._elapsed = "turn", 0.0
-            elif self._elapsed >= s.head_timeout_s:  # never turn with the head off center: skip this turn
-                self._enter(State.HEAD_SEARCH)
+                self._phase = "turn"
+                self._turns += 1
         elif self._phase == "turn":
-            if self._turn_side * self._turned >= s.turn_angle or self._elapsed >= s.turn_timeout_s:
+            if self._turn_side * self._turned >= s.turn_angle:
                 self._phase, self._elapsed = "settle", 0.0
         elif self._elapsed >= s.settle_s:
             self._enter(State.HEAD_SEARCH)
@@ -480,8 +445,9 @@ class PersonSearch:
 
     def _output(self, yaw_rate, stale):
         showing = self.state in (State.TRACK, State.FOUND) and self._body_yaw is not None
+        target_id = self._found.track_id if self.state is State.FOUND else self._target_id
         return SearchOutput(
             state=self.state, vx=0.0, vy=0.0, yaw_rate=yaw_rate,
             head_yaw=self._head_yaw or 0.0, head_pitch=self._head_pitch or 0.0,
-            ambiguous=self._ambiguous, stale=stale, target_id=self._target_id,
+            stale=stale, target_id=target_id,
             target_bearing=wrap(self._heading - self._body_yaw) if showing else None)

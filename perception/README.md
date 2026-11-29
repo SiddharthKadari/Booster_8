@@ -162,37 +162,49 @@ follow-ups. It is plain Python (no ROS, sockets, threads or clock reads);
 | `TRACK` | the followed ID is in view and the head is centered | velocity 0 here: the follow controller drives |
 | `COAST` | missing, up to 0.5 s | walking stops, turning fades out |
 | `WAIT` | missing over 0.5 s; also the start state | stands still |
-| `HEAD_SEARCH` | 10 s since the person was last seen | looks at 0, 23, 46 degrees on the last-seen side, then the other side, 0.6 s each; body still |
+| `HEAD_SEARCH` | 10 s since the person was last seen | looks at 0, 23, 46 degrees on the last-seen side, then the other side, 0.6 s each (up to 2 s while a person is being confirmed); an angle not reached in 4 s is passed over; body still |
 | `BODY_SEARCH` | head search found nobody | centers the head, turns 90 degrees toward that side by measured yaw, settles, then head search again; at most 3 turns |
-| `FOUND` | one person seen for 5 frames in a row at a consistent bearing | turns toward them while the head recenters, then `TRACK` |
+| `FOUND` | a person seen for 5 frames in a row (score at least 0.6) at a consistent bearing | turns toward them by measured yaw while the head recenters, then `TRACK` |
 | `GIVE_UP` | turns or the 90 s budget used up | head centered, stands until `reset()` |
 
-- **Resume is automatic** from every state but `GIVE_UP`, and the tracker cannot
-  tell whether it is the same person. The original ID goes back to `TRACK` at
-  once (through `FOUND` if the head is turned). With several people in view it
-  holds still with `ambiguous` set until exactly one is left.
+- **Resume is automatic** from every state but `GIVE_UP`. **The robot cannot tell
+  people apart and may resume on a different person.** `COAST` counts only the
+  original ID, but `WAIT` accepts anyone: about 1 s after the followed person
+  leaves, the robot can go on to follow a bystander who was in view all along.
+- **The original ID** goes back to `TRACK` at once in `COAST` and `WAIT`, at any
+  score (through `FOUND` if the head is turned). In `HEAD_SEARCH` and
+  `BODY_SEARCH` it needs the 5 frames like anyone else.
+- **Several people** never block the search or the resume. Of those confirmed, it
+  picks the one nearest the last-seen heading, or nearest straight ahead if
+  nobody has been seen yet. `FOUND` and `TRACK` then stay with that person while
+  they are visible.
 - **Head and body move separately**, except in `FOUND`. A head that cannot
-  center skips the body turn, and never leads to `TRACK`.
+  center holds the body still (the turn is not counted) and never leads to
+  `TRACK`.
+- **Turns end only on measured yaw**, never on time. The 90 s budget ends a stuck
+  one in `GIVE_UP`. It starts with the search, or with `FOUND` if that comes
+  first, and only `TRACK` or `reset()` restarts it.
 - **Stale or non-finite input** (frames, head or body readings): zero velocity,
   head held, `stale` set. All search timers pause, including the delay and the
   budget; `TRACK` becomes `COAST`.
 
 Inputs to `step` (radians, positive to the robot's left; seconds on one clock):
-`frame` (newest `Frame`: capture time, `Tracker` output, image width, `hfov` or
-`fx`, and if known the head and body yaw at capture), `head_yaw`, `head_pitch`
+`frame` (newest `Frame`: capture time, `Tracker` output, image width, `fx` in pixels,
+and if known `cx` and the head and body yaw at capture), `head_yaw`, `head_pitch`
 and their `joint_time`, measured `body_yaw` and its `body_time`, and
 `track_yaw_rate` (last commanded while tracking). Call `reset()` whenever the
 `Tracker` is reset.
 
 Output (`SearchOutput`): `state`, `vx`, `vy` (always 0), `yaw_rate` (nonzero only
 in `COAST`, `BODY_SEARCH` and `FOUND`), `head_yaw` (within +-0.8), `head_pitch`,
-`ambiguous`, `stale`, `target_id`, `target_bearing`. In `TRACK` the caller uses
-its own velocity and may walk; the head stays centered.
+`stale`, `target_id` (in `FOUND`, the person being turned toward),
+`target_bearing`. In `TRACK` the caller uses its own velocity and may walk; the
+head stays centered.
 
 Settings (`SearchSettings`, main ones; the rest are commented in the code):
 `search_delay_s` 10, `budget_s` 90, `coast_s` 0.5, `stale_s` 0.5, `min_score` 0.6,
 `confirm_frames` 5, `head_angles` (0, 0.4, 0.8), `head_rate` 0.8, `dwell_s` 0.6,
-`turn_rate` 0.6, `turn_timeout_s` 15, `max_turns` 3.
+`dwell_max_s` 2, `head_timeout_s` 4, `turn_rate` 0.6, `max_turns` 3.
 
 ## Tests
 
