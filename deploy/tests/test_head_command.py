@@ -217,10 +217,11 @@ class HeadControlTest(unittest.TestCase):
         for _ in range(25):  # up to the timeout; 0.5 s at 1 rad/s reaches 0.5 rad
             self.step()
             self.assertTrue(self.masked())
-        while self.head.angles.any():
+        for _ in range(100):
             self.step()
-            if self.head.angles.any():
-                self.assertTrue(self.masked())
+            if not self.head.angles.any():
+                break
+            self.assertTrue(self.masked())
         self.assertFalse(self.masked())  # target centered and the measured head is at center: handed back
         self.assertEqual(self.head.status, TIMEOUT)
 

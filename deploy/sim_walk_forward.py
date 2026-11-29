@@ -22,7 +22,6 @@ same way, alongside --script; without --script the robot stands:
   ./b8 sim checkpoints/<name>.onnx --head-script "3:0,0; 4:0.8,0; 4:-0.8,0; 3:-"
 """
 import argparse
-from functools import partial
 from pathlib import Path
 import sys
 import time
@@ -60,6 +59,10 @@ def build_model():
     return model, env_cfg.decimation
 
 
+def parse_head_script(text):
+    return parse_script(text, names=("yaw", "pitch"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("checkpoint", type=Path)
@@ -72,7 +75,7 @@ def main():
     parser.add_argument("--script", type=parse_script, help="dynamic command script (overrides --speed/--walk-s/--seconds)")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help="--script, --head-script: command timeout, s")
     parser.add_argument("--yaw-tol", type=float, default=0.15, help="--script: pass if mean yaw rate is within this, rad/s")
-    parser.add_argument("--head-script", type=partial(parse_script, names=("yaw", "pitch")),
+    parser.add_argument("--head-script", type=parse_head_script,
                         help="head command script, rad; with --script, or alone for a standing robot")
     args = parser.parse_args()
     if args.head_script and not args.script:
