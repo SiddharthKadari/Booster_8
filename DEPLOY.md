@@ -29,8 +29,14 @@ Get the user, IP and password from the TA.
 source /opt/ros/humble/setup.bash
 cd ~/Booster_8
 python3 -c "import cv2, numpy, rclpy"            # if this fails: pip3 install --user "numpy<2" "opencv-python<4.12"
-python3 k1_track.py --list                       # shows the camera topics
-python3 k1_track.py --no-detect                  # add --topic <name> if the auto pick is wrong
+ros2 topic list -t | grep -i image               # find the head camera topic and its type
+ros2 topic hz <topic>                            # confirm it publishes
+```
+
+Set `CAMERA_TOPIC` and `CAMERA_TYPE` at the top of `k1_track.py` to match, then:
+
+```bash
+python3 k1_track.py --no-detect
 ```
 
 Open http://localhost:8080 on your laptop. You should see the live camera.
@@ -62,12 +68,11 @@ ffmpeg -f mpjpeg -i http://localhost:8080/stream.mjpg -t 30 run.mp4
 
 ## Options
 
-`--topic` ROS topic · `--source` file, webcam index or URL · `--no-detect` · `--imgsz` (320 is faster) ·
+`--source` file, webcam index or URL · `--no-detect` · `--imgsz` (320 is faster) ·
 `--classes person` · `--device cpu|cuda:0|mps` · `--width` (default 640) · `--port` (default 8080)
 
 ## If something fails
 
-- `no image topics found`: the camera service isn't running, or ROS isn't sourced.
-- `no camera frames for 5 s`: wrong topic. Check that it publishes with `ros2 topic hz <topic>`.
+- `no camera frames for 5 s`: `CAMERA_TOPIC` or `CAMERA_TYPE` doesn't match `ros2 topic list -t`, or the camera service isn't running.
 - `unsupported encoding`: add that encoding to `ros_to_bgr` in `k1_track.py`.
 - The page won't load: check the `ssh -L` tunnel, or try `--port 8090` if 8080 is taken.

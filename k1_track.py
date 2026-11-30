@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Detect + track objects on the K1 camera and stream the annotated view to a browser.
 
-    python3 k1_track.py --list                  # robot: list camera topics
-    python3 k1_track.py                         # robot: first colour camera topic
+    python3 k1_track.py                         # robot: reads CAMERA_TOPIC below
     python3 k1_track.py --no-detect             # robot: camera only (no YOLO install needed)
     python3 k1_track.py --source clip.mp4       # laptop: video file (loops), webcam index, or URL
     python3 k1_track.py --source http://<robot-ip>:8080/stream.mjpg --port 8081   # laptop does the detection
@@ -17,6 +16,12 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+
+# ---- ROS 2 settings: check on the robot with `ros2 topic list -t`, then set these ----
+CAMERA_TOPIC = "/boostercamera/head/rgb"   # not yet confirmed on our K1
+CAMERA_TYPE = "sensor_msgs/msg/Image"      # or "sensor_msgs/msg/CompressedImage"
+NODE_NAME = "team8_k1_track"
+# This script only subscribes; it publishes nothing.
 
 
 class Latest:
@@ -63,25 +68,10 @@ def ros_to_bgr(msg):
     raise ValueError(f"unsupported encoding {msg.encoding!r}")
 
 
-def start_ros(topic, list_only):
+def start_ros():
     import rclpy
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import CompressedImage, Image
-
-    rclpy.init()
-    node = rclpy.create_node("booster8_k1_track")
-    time.sleep(2.0)  # let ROS discovery find the publishers
-    kinds = ("sensor_msgs/msg/Image", "sensor_msgs/msg/CompressedImage")
-    topics = {name: types[0] for name, types in node.get_topic_names_and_types() if types[0] in kinds}
-    if list_only or not topics or (topic and topic not in topics):
-        print("image topics:" if topics else "no image topics found - is the camera service running?")
-        for name, kind in sorted(topics.items()):
-            print(f"  {name}  [{kind.split('/')[-1]}]")
-        raise SystemExit(0 if list_only else 1)
-    if topic is None:
-        colour = [t for t in sorted(topics) if any(k in t.lower() for k in ("rgb", "color", "left", "image"))
-                  and "depth" not in t.lower()]
-        topic = (colour or sorted(topics))[0]
 
     def on_image(msg):
         try:
@@ -89,10 +79,12 @@ def start_ros(topic, list_only):
         except ValueError as e:
             print(e)
 
-    msg_type = CompressedImage if topics[topic].endswith("CompressedImage") else Image
-    node.create_subscription(msg_type, topic, on_image, qos_profile_sensor_data)
+    rclpy.init()
+    node = rclpy.create_node(NODE_NAME)
+    msg_type = CompressedImage if CAMERA_TYPE.endswith("CompressedImage") else Image
+    node.create_subscription(msg_type, CAMERA_TOPIC, on_image, qos_profile_sensor_data)
     threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
-    print(f"reading ROS topic {topic}")
+    print(f"reading ROS topic {CAMERA_TOPIC} [{CAMERA_TYPE}]")
 
 
 def start_opencv(source):
@@ -164,8 +156,6 @@ def draw(img, xyxy, label, bgr):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--topic", help="ROS 2 image topic (default: first colour camera topic)")
-    ap.add_argument("--list", action="store_true", help="list ROS 2 image topics and exit")
     ap.add_argument("--source", help="video file, webcam index or stream URL instead of ROS")
     ap.add_argument("--no-detect", action="store_true", help="stream the camera only")
     ap.add_argument("--model", help="YOLO weights (default yolo11n.pt next to this file)")
@@ -179,7 +169,7 @@ def main():
     if args.source is not None:
         start_opencv(args.source)
     else:
-        start_ros(args.topic, args.list)
+        start_ros()
 
     detector = tracker = None
     if not args.no_detect:
