@@ -2,7 +2,7 @@
 
 Plain Python: no ROS, sockets, threads or clock reads. The caller steps it once
 per control cycle with the time and its latest measurements, and gets back the
-state, a velocity command and head targets. Not connected to the robot yet.
+state, a velocity command and head targets.
 
     search = PersonSearch()
     out = search.step(now, frame=Frame(t, tracker.update(...), width=640, fx=480, head_yaw=...),
