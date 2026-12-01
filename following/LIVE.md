@@ -20,16 +20,16 @@ policy        (booster_deploy task booster8_live_follow): walking policy with ve
 
 No robot needed. Use three PowerShell terminals in the Booster_8 root. Install the team's environment once with `uv sync --project perception`. Each line below is a separate command.
 
-**Terminal A** starts the camera relay with webcam 0. For an offline test you can replace 0 with a raw video file, such as walk.mp4. The relay loops video files. Use a properly framed calibration clip or the webcam.
+**Terminal A** starts the camera relay with webcam 0. For an offline test you can replace 0 with a raw video file, such as walk.mp4. The relay loops video files. The stock webcam relay supplies RGB only. To exercise following, use perception with a calibrated distance for each track.
 
 ```powershell
 uv run --project perception python perception/robot/head_cam_relay.py --source 0 --host 127.0.0.1
 ```
 
-**Terminal B** starts the brain. Stand fully in view on the mark before the first Enter. Stay on the mark until the calibration is done. The second Enter enables replies. Initial model loading may take time. 500 is only a guess for a 640-pixel-wide webcam picture. See [Focal length](#focal-length---fx).
+**Terminal B** starts the brain. Put one person in view. When perception reports a valid distance, the brain prints the ID and meters. Press Enter once to enable replies. Initial model loading may take time. 500 is only a guess for a 640-pixel-wide webcam picture. See [Focal length](#focal-length---fx).
 
 ```powershell
-uv run --project perception python following/live_follow.py --calibration-m 2 --goal-m 1.5 --fx 500 --device cpu
+uv run --project perception python following/live_follow.py --goal-m 1.5 --fx 500 --device cpu
 ```
 
 **Terminal C** runs the policy's receiving code and the velocity and head inputs in a monitor, with no actuators attached. It reports made-up readings: the head is where the head input puts it, and the body has turned by exactly the commanded yaw.
@@ -110,10 +110,10 @@ python scripts/deploy.py --task booster8_live_follow
 
 ```bash
 cd ~/Booster_8
-python3 following/live_follow.py --model yolo11n.pt --calibration-m 2 --goal-m 1.5 --fx YOUR_FX
+python3 following/live_follow.py --model yolo11n.pt --goal-m 1.5 --fx YOUR_FX
 ```
 
-With the robot in its default pose, one person stands fully in view at the calibration distance. Enter calibrates, the second Enter starts answering. Then press **A** in the usual way to start the policy (or `r` in the policy's window, which is something else than `r` in the brain's). The robot stands at first. Once it has seen a person in 5 pictures in a row, it turns toward them and follows. **With nobody confirmed for 10 s, it looks around and then turns its body**, up to three times 90 degrees at 0.6 rad/s. Stay clear of it.
+With the robot in its default pose, put one person in view. Check the reported distance, then press Enter to start answering. Then press **A** in the usual way to start the policy (or `r` in the policy's window, which is something else than `r` in the brain's). The robot stands at first. Once it has seen a person in 5 pictures in a row, it turns toward them and follows. **With nobody confirmed for 10 s, it looks around and then turns its body**, up to three times 90 degrees at 0.6 rad/s. Stay clear of it.
 
 * **Brain terminal:** prints every decision while following, and otherwise every change of state. `r` and Enter forgets everyone and starts the search over from standing still, in any state. It is the only way on after `The search gave up`, apart from restarting the policy.
 * **Policy restart:** the search starts over by itself. Nothing turns before it has decided so again, and the head command starts from where the head is measured then.
@@ -122,7 +122,7 @@ With the robot in its default pose, one person stands fully in view at the calib
   ```bash
   timeout --foreground 10 tail -n 0 -f /tmp/brain.log | grep -c vx=
   ```
-* **Calibration** is made once, before the first poll, and kept for everyone. A person of a different height is followed at a distance that is off in proportion: someone 10 percent taller is kept about 10 percent further away. Restart the brain to calibrate again. `--target-id` only chooses whom to calibrate on when several people are in view.
+* **Range input.** Perception must set `distance_m` on each tracked person for the current frame. Use meters and return `None` when a reading is unavailable. In the December 1 RGB snapshot, detections have no measured range until the perception patch supplies it. The runner waits at startup for its first valid reading. In TRACK, missing or invalid range requests zero forward and turning velocity for that observation. The search still chooses the target and handles target loss.
 * **Stopping:** Ctrl-C in the policy's window ends the run. Ctrl-C in the brain's window, or a crash of it, stops the robot and centers the head within about a second.
 
 To check the tasks without motors, `python scripts/deploy.py --task booster8_live_follow --mujoco` runs the same policy in booster_deploy's simulation. A fixed camera does not move with the simulated robot, so this tests command delivery and gait response only. Stop any monitor or other policy poller before starting a new one.
@@ -139,7 +139,7 @@ The programs can also run on different machines on a trusted network: `--bind` a
 
 **Frozen readings.** If `/low_state` stops, booster_deploy keeps the last values without a timestamp. The age in the poll therefore counts from the last policy tick on which any raw reading (joint positions and velocities, orientation, angular velocity) changed. Until one has changed after a (re)start it is infinite. The search treats readings older than 0.5 s as stale: zero velocity, head held (centered if none have been fresh since the (re)start), all timers paused. **This does not protect the walking policy**, which keeps balancing on the same frozen readings. It only keeps the robot from being told to walk or turn on them.
 
-The age excludes the time a poll waits in the brain's socket, which is at most the 450 ms deadline for a reply that is still accepted. Because the age, not a time, is sent, the two ends need no common clock. The relay's next publication is newer than its cached frame. There is no sensor capture timestamp in the team's MJPEG format, so an upstream camera driver that repeats an old image is still a limitation. An occluded person or partial body can also invalidate box-height ranging.
+The age excludes the time a poll waits in the brain's socket, which is at most the 450 ms deadline for a reply that is still accepted. Because the age, not a time, is sent, the two ends need no common clock. The relay's next publication is newer than its cached frame. There is no sensor capture timestamp in the team's MJPEG format, so an upstream camera driver that repeats an old image is still a limitation.
 
 Main files: live_follow.py (brain), booster8_live_follow/protocol.py for transport, and booster8_live_follow/\_\_init\_\_.py for the registered policy. monitor_live.py exercises the same receiver outside of booster_deploy.
 

@@ -23,12 +23,15 @@ class Detection:
     confidence: float
     xyxy: tuple[float, float, float, float]  # pixels: x1, y1, x2, y2
     track_id: int | None = None  # set by Tracker; None for plain detections
+    distance_m: float | None = None  # calibrated perception range for this person in this frame
 
     def to_dict(self):
         d = asdict(self)
         d["xyxy"] = list(self.xyxy)
         if self.track_id is None:
             del d["track_id"]  # detection-only output keeps its original fields
+        if self.distance_m is None:
+            del d["distance_m"]  # keep RGB-only JSON compatible
         return d
 
     def label(self):

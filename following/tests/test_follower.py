@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+from dataclasses import replace
 from pathlib import Path
 import subprocess
 import sys
@@ -24,14 +25,36 @@ def person(id=7, h=300, cx=320):
 
 class FollowTest(unittest.TestCase):
     def setUp(self):
-        self.f = Follower()
+        self.f = Follower(calibration_m=1)
         self.observe([person()])
 
     def observe(self, tracks):
         return self.f.update(tracks, 640, 480)
 
+    def test_perception_range_controls_velocity_for_an_identical_box(self):
+        self.f = Follower(goal_m=1.5)
+        track = person()
+        for distance, state, vx in [(2., "approach", .2), (1.5, "in_band", 0), (1., "too_close", 0)]:
+            result = self.observe([replace(track, distance_m=distance)])
+            self.assertEqual((result.state, result.range_est_m, result.vx), (state, distance, vx))
+        for distance in (None, 0., -1., float("nan"), float("inf"), True, "2"):
+            with self.subTest(distance=distance):
+                result = self.observe([replace(person(cx=500), distance_m=distance),
+                                       replace(person(id=9), distance_m=3.)])
+                self.assertEqual((result.state, result.vx, result.yaw), ("range_unavailable", 0., 0.))
+
+    def test_replay_reads_per_frame_distance_and_stops_on_old_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "tracks.jsonl"
+            rows = [{"frame": i, "detections": [replace(person(), distance_m=m).to_dict()]}
+                    for i, m in enumerate((2., 1.5, None))]
+            path.write_text("\n".join(map(json.dumps, rows)))
+            follower = Follower(goal_m=1.5)
+            states = [follower.update(tracks, w, h).state for _, tracks, w, h in replay_frames(path, 640, 480)]
+            self.assertEqual(states, ["approach", "in_band", "range_unavailable"])
+
     def test_only_lock_one_valid_person(self):
-        self.f = Follower()
+        self.f = Follower(calibration_m=1)
         for tracks in ([], [person(), person(9)], [person(id=None)], [person(id=9, h=480)]):
             self.assertEqual(self.observe(tracks).vx, 0)
             self.assertIsNone(self.f.target_id)
@@ -89,7 +112,7 @@ class FollowTest(unittest.TestCase):
                     for i, tracks in enumerate(([person()], [person(h=200)], []))]
             path.write_text("\n".join(map(json.dumps, rows)))
             out = subprocess.check_output([sys.executable, str(ROOT / "following/run_follow.py"),
-                                          "replay", str(path), "--width", "640", "--height", "480"], text=True)
+                                          "replay", str(path), "--width", "640", "--height", "480", "--calibration-m", "1"], text=True)
             data = list(csv.DictReader(io.StringIO(out)))
             self.assertEqual([d["state"] for d in data], ["calibrated", "approach", "target_missing"])
             self.assertEqual(float(data[1]["vx_m_s"]), .2)

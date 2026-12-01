@@ -16,8 +16,8 @@ from head_command import HeadCommandInput
 from velocity_command import DEFAULT_LIMITS, VelocityCommandInput
 
 
-def person(h):
-    return SimpleNamespace(class_name="person", track_id=1, xyxy=(220, 240-h/2, 420, 240+h/2))
+def person(distance_m):
+    return SimpleNamespace(class_name="person", track_id=1, xyxy=(220, 90, 420, 390), distance_m=distance_m)
 
 
 class LiveBridgeTest(unittest.TestCase):
@@ -31,7 +31,6 @@ class LiveBridgeTest(unittest.TestCase):
         self.cmd = VelocityCommandInput(**DEFAULT_LIMITS, clock=lambda: self.t)
         self.head = HeadCommandInput(clock=lambda: self.t)
         self.follow = Follower()
-        self.follow.update([person(300)], 640, 480)
 
     def tick(self):
         self.link.update(self.cmd, self.head, Readings(0., 0., 0., 0.))
@@ -43,8 +42,8 @@ class LiveBridgeTest(unittest.TestCase):
         return next_poll(self.sender, "127.0.0.1")
 
     def test_live_follow_loss_and_silence(self):
-        for t, tracks, expected in [(0, [person(180)], "active"), (.12, [], "stopped"),
-                                    (.24, [person(180)], "active")]:
+        for t, tracks, expected in [(0, [person(2.0)], "active"), (.12, [], "stopped"),
+                                    (.24, [person(2.0)], "active")]:
             self.t = t
             request, addr = self.poll()
             self.sender.sendto(reply_to(request, self.follow.update(tracks, 640, 480)), addr)

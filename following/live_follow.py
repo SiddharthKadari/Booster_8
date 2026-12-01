@@ -88,7 +88,7 @@ class Brain:
         self.reported = None
 
     def reset(self):
-        """Operator call: start the search over. Keeps the head command and the calibration."""
+        """Operator call: start the search over. Keeps the head command."""
         self.search.reset()
         self.sent_yaw = 0.0
 
@@ -116,6 +116,8 @@ class Brain:
             track_yaw_rate=self.sent_yaw)
         if out.state is not State.TRACK:
             decision = Decision(out.state.value, out.target_id, vx=0.0, yaw=out.yaw_rate)
+        elif out.stale:
+            decision = Decision("stale_observation", out.target_id)
         elif frame is None:
             decision = Decision("camera_error", out.target_id)
         else:
@@ -129,7 +131,8 @@ class Brain:
         previous, self.reported = self.reported, (self.out.state, self.out.stale)
         if self.out.state is State.TRACK or self.reported != previous:
             stale = " (stale camera or robot readings: holding still)" if self.out.stale else ""
-            print(f"ID {decision.target_id} {decision.state}: vx={decision.vx:+.3f}, yaw={decision.yaw:+.3f}{stale}",
+            distance = "" if decision.range_est_m is None else f" range={decision.range_est_m:.2f}m"
+            print(f"ID {decision.target_id} {decision.state}{distance}: vx={decision.vx:+.3f}, yaw={decision.yaw:+.3f}{stale}",
                   flush=True)
         if self.out.state is State.GIVE_UP and (previous is None or previous[0] is not State.GIVE_UP):
             print("The search gave up. Type r and press Enter here to start over.", flush=True)
@@ -171,9 +174,7 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--model", default="yolo11n.pt")
     parser.add_argument("--device", default=None)
-    parser.add_argument("--target-id", type=int, help="track ID to calibrate on if several people are in view")
-    parser.add_argument("--calibration-m", required=True, type=float)
-    parser.add_argument("--goal-m", required=True, type=float)
+    parser.add_argument("--goal-m", required=True, type=positive, help="desired following distance in meters")
     parser.add_argument("--fx", required=True, type=positive,
                         help="camera focal length in pixels at the streamed image width (see LIVE.md)")
     parser.add_argument("--cx", type=positive,
@@ -187,7 +188,7 @@ def main(argv=None):
     policy_ip = socket.gethostbyname(args.policy_ip)
     detector = Detector(args.model, conf=TRACK_CONF, classes=["person"], device=args.device)
     tracker = Tracker()
-    follower = Follower(args.calibration_m, args.goal_m, args.target_id)
+    follower = Follower(goal_m=args.goal_m)
 
     def observe():
         jpeg = next_relay_jpeg(args.url)
@@ -197,12 +198,13 @@ def main(argv=None):
         detections = detector.detect(frame)
         return tracker.update(detections, frame), frame.shape[1], frame.shape[0]
 
-    # Calibrate before accepting any policy requests. The operator judges visibility.
-    input(f"Stand fully in frame at {args.calibration_m:g} m, then press Enter to calibrate. ")
-    while follower.reference_height is None:
-        decision = follower.update(*observe())
-        print(f"Calibration: {decision.state}", flush=True)
-    input(f"Calibrated on ID {follower.target_id}. Press Enter to start. The robot will follow anyone it detects. ")
+    print("Waiting for one tracked person with a valid perception distance_m ...", flush=True)
+    while True:
+        ready = follower.update(*observe())
+        if ready.range_est_m is not None:
+            break
+    input(f"Perception ready: ID {ready.target_id} at {ready.range_est_m:.2f} m. "
+          "Press Enter to start the person search. ")
     brain = Brain(follower, args.fx, args.cx)
     reset_requested = threading.Event()
     start_operator_input(reset_requested)
