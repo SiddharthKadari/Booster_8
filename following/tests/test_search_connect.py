@@ -37,14 +37,8 @@ WIDTH, HEIGHT, FX = 640, 480, 480.
 STILL = Readings(0., 0., 0., 0.)
 
 
-def box(u, h, track_id, score=.9):
-    return Detection(0, "person", score, (u - 40, 240 - h / 2, u + 40, 240 + h / 2), track_id)
-
-
-def calibrated():
-    follower = Follower(calibration_m=2., goal_m=1.5)
-    follower.update([box(320, 300, 99)], WIDTH, HEIGHT)
-    return follower
+def box(u, h, track_id, score=.9, distance_m=2.):
+    return Detection(0, "person", score, (u - 40, 240 - h / 2, u + 40, 240 + h / 2), track_id, distance_m)
 
 
 def quiet(function, *args):
@@ -230,7 +224,7 @@ class BrainTest(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.out = SearchOutput(State.WAIT, 0., 0., 0., 0., 0., False, None, None)
-        self.brain = Brain(calibrated(), FX, clock=lambda: 50.3)
+        self.brain = Brain(Follower(goal_m=1.5), FX, clock=lambda: 50.3)
         self.people = [box(320, 200, 7)]
 
     def step(self, now, **kwargs):
@@ -336,14 +330,18 @@ class BrainTest(unittest.TestCase):
         self.answer()
         self.assertEqual((self.resets, self.built), (1, []))
 
-    def test_calibration_survives_reset_and_target_change(self):
-        reference = self.brain.follower.reference_height
-        self.output(State.TRACK, target=8)
-        self.people = [box(320, 200, 8)]
-        self.answer()
+    def test_range_is_fresh_for_the_search_target_after_reset(self):
+        self.output(State.TRACK, target=7)
+        self.assertGreater(self.answer()[0], 0.)
         self.brain.reset()
-        self.answer(session=b"session2")
-        self.assertEqual(self.brain.follower.reference_height, reference)
+        self.output(State.TRACK, target=8)
+        self.people = [box(320, 200, 7), box(500, 200, 8, distance_m=None)]
+        self.assertEqual(self.answer(session=b"session2")[:2], (0., 0.))
+        self.assertEqual(self.decision.state, "range_unavailable")
+
+    def test_stale_track_cannot_command_motion(self):
+        self.output(State.TRACK, target=7, stale=True)
+        self.assertEqual(self.answer()[:2], (0., 0.))
 
     def report(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -432,7 +430,7 @@ class MainTest(unittest.TestCase):
         os.close(write)
         real_open = open
         self.addCleanup(os.close, read)
-        argv = ["--port", "0", "--calibration-m", "2", "--goal-m", "1.5", "--fx", "480"]
+        argv = ["--port", "0", "--goal-m", "1.5", "--fx", "480"]
         with mock.patch("booster8_perception.Detector"), mock.patch("booster8_perception.Tracker") as tracker, \
                 mock.patch("builtins.input"), mock.patch("live_follow.next_relay_jpeg", return_value=jpeg) as fetch, \
                 mock.patch("live_follow.next_poll", poll), mock.patch.object(PersonSearch, "reset", reset), \
@@ -475,7 +473,7 @@ class MainTest(unittest.TestCase):
     def test_fx_is_required_and_checked(self):
         for extra in ([], ["--fx", "0"], ["--fx", "nan"], ["--fx", "480", "--cx", "-1"]):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-                live_follow.main(["--calibration-m", "2", "--goal-m", "1.5", *extra])
+                live_follow.main(["--goal-m", "1.5", *extra])
 
 
 class CopiedRepoTest(unittest.TestCase):
@@ -684,7 +682,7 @@ class Sim:
         self.start_brain()
 
     def start_brain(self):
-        self.brain = Brain(calibrated(), self.brain_fx, clock=lambda: self.t)
+        self.brain = Brain(Follower(goal_m=1.5), self.brain_fx, clock=lambda: self.t)
         self.follower_calls = 0
         update = self.brain.follower.update
 
@@ -713,7 +711,7 @@ class Sim:
             if abs(bearing) < 1.2 and 0 <= (u := WIDTH / 2 - self.camera_fx * math.tan(bearing)) <= WIDTH:
                 w, h = 40, 300 * 2. / (math.hypot(dx, dy) * math.cos(bearing))
                 seen.append(Detection(0, "person", .9, (max(0., u - w), 240 - h / 2, min(WIDTH, u + w), 240 + h / 2),
-                                      track_id))
+                                      track_id, distance_m=math.hypot(dx, dy) * math.cos(bearing)))
         return seen, WIDTH, HEIGHT
 
     def brain_tick(self):

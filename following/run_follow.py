@@ -11,16 +11,16 @@ from follower import Follower
 
 def demo_frames():
     # All boxes fit inside a 640 x 480 frame. Each pose lasts 2 s in the gait replay.
-    def person(cx, h, track_id=7):
-        return SimpleNamespace(class_name="person", track_id=track_id,
+    def person(cx, h, distance_m, track_id=7):
+        return SimpleNamespace(class_name="person", track_id=track_id, distance_m=distance_m,
                                xyxy=(cx - 30, 240 - h / 2, cx + 30, 240 + h / 2))
 
     for name, tracks in [
-        ("calibration", [person(320, 300)]), ("stationary", [person(320, 300)]),
-        ("moving_away", [person(320, 200)]), ("right", [person(500, 200)]),
-        ("left", [person(140, 200)]), ("moving_closer", [person(320, 375)]),
-        ("disappeared", []), ("other_person", [person(320, 200, 12)]),
-        ("reappeared", [person(320, 240)]), ("at_goal", [person(320, 300)]),
+        ("first_sighting", [person(320, 300, 1.0)]), ("stationary", [person(320, 300, 1.0)]),
+        ("moving_away", [person(320, 200, 1.5)]), ("right", [person(500, 200, 1.5)]),
+        ("left", [person(140, 200, 1.5)]), ("moving_closer", [person(320, 375, 0.8)]),
+        ("disappeared", []), ("other_person", [person(320, 200, 1.5, 12)]),
+        ("reappeared", [person(320, 240, 1.25)]), ("at_goal", [person(320, 300, 1.0)]),
     ]:
         yield name, tracks, 640, 480
 
@@ -40,7 +40,8 @@ def replay_frames(path, width, height):
                     box = tuple(float(v) for v in det["xyxy"])
                     if len(box) != 4:
                         raise ValueError("expected four xyxy coordinates")
-                    tracks.append(SimpleNamespace(class_name=det["class_name"], track_id=track_id, xyxy=box))
+                    tracks.append(SimpleNamespace(class_name=det["class_name"], track_id=track_id, xyxy=box,
+                                                  distance_m=det.get("distance_m")))
                 yield row["frame"], tracks, width, height
             except (KeyError, TypeError, ValueError) as exc:
                 raise ValueError(f"{path}, line {line_no}: {exc}") from exc
@@ -72,8 +73,8 @@ def main():
     camera.add_argument("--model", default="yolo11n.pt")
     camera.add_argument("--device", default=None)
     for mode in (demo, replay, camera):
-        mode.add_argument("--calibration-m", type=float, default=1.0,
-                          help="measured distance for the first valid full-body box")
+        mode.add_argument("--calibration-m", type=float, default=None,
+                          help="use legacy RGB box-height ranging at this known starting distance")
         mode.add_argument("--goal-m", type=float, default=1.0, help="desired following distance")
         mode.add_argument("--target-id", type=int)
         mode.add_argument("--allow-reverse", action="store_true", help="preview backward corrections when too close")
