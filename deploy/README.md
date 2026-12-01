@@ -146,7 +146,7 @@ A follow controller running in the policy process can update the velocity throug
 commands.set(vx, vy, yaw_rate)
 ```
 
-`DynamicVelocityPolicyCfg.command_provider` can attach a controller when the policy starts. For controllers running in another process or machine, an additional communication layer (such as ROS 2 or UDP) is required.
+`DynamicVelocityPolicyCfg.command_provider` can attach a controller when the policy starts. For controllers running in another process or machine, an additional communication layer (such as ROS 2 or UDP) is required. The `booster8_live_follow` task ([following/LIVE.md](../following/LIVE.md)) is one: it feeds both the velocity and the head input from the person follower over UDP.
 
 ### Head commands
 
@@ -206,4 +206,6 @@ Simulation tests passed for forward walking, forward turning, velocity limits, a
 
 The current default checkpoint performs poorly on in-place turning and small sideways or backward commands. Forward walking combined with turning works better.
 
-**Not yet completed:** communication with the team's perception system, the person-following controller, and real K1 hardware testing. The lab's `booster_deploy` version must also be confirmed before deployment.
+In booster_deploy's MuJoCo the default checkpoint stops turning in place after 7 to 26 degrees at ±0.6 rad/s, which the follower's search for a lost person relies on ([following/LIVE.md](../following/LIVE.md#not-verified-on-hardware)).
+
+**Not yet completed:** real K1 hardware testing. The lab's `booster_deploy` version must also be confirmed before deployment.

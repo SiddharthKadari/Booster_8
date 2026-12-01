@@ -24,7 +24,7 @@ uv run --project perception b8-detect walk.mp4 --classes person --track --save o
 python following/run_follow.py replay out/tracks.jsonl --width 1280 --height 720 --calibration-m 2 --goal-m 1.5 > follow.csv
 ```
 
-The team's JSONL doesn't contain dimensions or capture timestamps. Use one fixed-resolution clip per run. A track ID is local to that tracker run. Reappearance under the original ID resumes following. A new ID requires a new selection and calibration. ByteTrack can also switch identities across occlusion, so compare IDs with the annotated video.
+The team's JSONL doesn't contain dimensions or capture timestamps. Use one fixed-resolution clip per run. A track ID is local to that tracker run. In `run_follow.py`, reappearance under the original ID resumes following and a new ID requires a new selection and calibration. The live follower takes its target from the search instead and keeps the calibration. ByteTrack can also switch identities across occlusion, so compare IDs with the annotated video.
 
 ## Read the control law
 
@@ -62,10 +62,10 @@ Use booster_deploy's usual prepare/start controls. Inspect the command transitio
 
 ## Connection to live deployment
 
-The walking policy already owns the joint commands and the `VelocityCommandInput` instance. When integrating fresh observations in that same process, call `follower.update(tracks, width, height).apply(commands)` per new frame. The policy calls `commands.step(policy_dt)` on its own clock. If perception runs on a different machine or process, the remaining integration is a timestamped live transport to a receiver attached via `DynamicVelocityPolicyCfg.command_provider`. Freshness must be checked at the receiver because the current MJPEG feed supplies no capture timestamps. CSV replay is registered only for MuJoCo.
+The walking policy already owns the joint commands and the `VelocityCommandInput` instance. When integrating fresh observations in that same process, call `follower.update(tracks, width, height).apply(commands)` per new frame. The policy calls `commands.step(policy_dt)` on its own clock. When perception runs in a different process, as on the robot, [LIVE.md](LIVE.md) describes the link: `live_follow.py` combines this follower with the lost-person search and head control, and `booster8_live_follow` is the policy side. Freshness is checked at the receiver because the current MJPEG feed supplies no capture timestamps. CSV replay is registered only for MuJoCo.
 
 ## Reference implementation
 
-In nebius_k1, robot_client.py streams RGB/depth and executes commands. The actual follow loop in server.py uses horizontal error and target range, falls back to box width if depth is absent, and defines additional depth-based obstacle behaviors. Its CLI defaults to a 1 m goal. This project reuses the shared center/range feedback idea with the team's existing tracker and custom ONNX walking policy. This add-on computes body velocities and has no head steering or obstacle sensing.
+In nebius_k1, robot_client.py streams RGB/depth and executes commands. The actual follow loop in server.py uses horizontal error and target range, falls back to box width if depth is absent, and defines additional depth-based obstacle behaviors. Its CLI defaults to a 1 m goal. This project reuses the shared center/range feedback idea with the team's existing tracker and custom ONNX walking policy. The follower itself computes body velocities and has no head steering or obstacle sensing. Live, the head is turned by the search.
 
 [Reference client](https://github.com/arminforoughi/nebius_k1/blob/main/robot_client.py) · [Reference follow loop](https://github.com/arminforoughi/nebius_k1/blob/main/server.py#L981)

@@ -3,8 +3,9 @@
 Off-board object detection for the person-follow project: run Ultralytics
 YOLO (YOLO11 or YOLOv8 weights) on camera frames on a laptop or lab PC, and
 optionally track objects across frames with Ultralytics' built-in ByteTrack
-(`--track`). The follow controller comes later and should consume the plain
-`Detection` output below (with `track_id` set when tracking).
+(`--track`). The follow controller ([following/](../following/README.md)) consumes the plain
+`Detection` output below (with `track_id` set when tracking). For following, all of this
+runs on the robot instead ([following/LIVE.md](../following/LIVE.md)).
 
 This folder has **its own environment** (`perception/pyproject.toml` +
 `uv.lock`). Don't install ultralytics or OpenCV into the pinned training
@@ -146,15 +147,15 @@ for frame_bgr in frames:
 tracker.reset()                               # forget tracks, IDs restart at 1
 ```
 
-Code: `booster8_perception/tracker.py`. Not here yet (follow-ups): the follow
-controller and per-frame capture timestamps.
+Code: `booster8_perception/tracker.py`. Not here yet (follow-up): per-frame capture
+timestamps.
 
 ## Looking for a lost person
 
 `booster8_perception/search.py` (`PersonSearch`) holds the follow controller's
-lost-person states. **It is not connected to the robot yet:** nothing calls it,
-and the follow controller, the link to the robot and the full simulation are
-follow-ups. It is plain Python (no ROS, sockets, threads or clock reads);
+lost-person states. `following/live_follow.py` calls it on every poll from the
+walking policy and sends on its velocity and head angles (see
+[following/LIVE.md](../following/LIVE.md)). It has not run on the robot. It is plain Python (no ROS, sockets, threads or clock reads);
 `step(now, ...)` is called once per control cycle.
 
 | State | Enters when | Does |

@@ -1,71 +1,150 @@
 # Live K1 follower
 
-Unzip this add-on into the root of the Booster_8 checkout **after** installing the earlier follower. Both hosts need the files relevant to their role. The laptop needs the existing perception environment and following/follower.py. The policy host needs the team's existing deploy task, ONNX checkpoint, and following/booster8_live_follow. The monitor uses Python 3.10+ and NumPy.
+Three programs run **on the robot** and talk over 127.0.0.1. A laptop only copies files and opens SSH terminals.
+
+```text
+camera relay  (perception/robot/head_cam_relay.py)
+    | HTTP 127.0.0.1:8080, MJPEG
+brain         (following/live_follow.py): YOLO + ByteTrack, PersonSearch (who to follow, looking around), Follower (how to walk)
+    | UDP 127.0.0.1:8765    poll: measured head yaw, head pitch, body yaw, their age, session id
+    |                       reply: vx, yaw, target head yaw, target head pitch
+policy        (booster_deploy task booster8_live_follow): walking policy with velocity and head inputs
+```
+
+* **The robot follows anyone it detects.** It cannot tell people apart, so after losing someone it may follow a different person.
+* When it has not seen the person for 10 s it looks around, turns its body and looks again, for at most 90 s. Then it gives up and stands until the operator types `r` and Enter in the brain's terminal. States and timing: [perception/README.md](../perception/README.md#looking-for-a-lost-person).
+* The head moves only while the body stands, with one exception: it recenters while the body turns toward a person it has found.
+* A gradual stop is not an emergency stop. Nothing here avoids obstacles. Keep the area around the robot clear, also behind it and to its sides: it turns.
 
 ## 1. Exercise the whole connection on one laptop
 
-Use three PowerShell terminals in the Booster_8 root. Install the team's environment once with `uv sync --project perception`. Each line below is a separate command.
+No robot needed. Use three PowerShell terminals in the Booster_8 root. Install the team's environment once with `uv sync --project perception`. Each line below is a separate command.
 
-**Terminal A** starts your existing camera relay with webcam 0. For an offline test you can replace 0 with a raw video file, such as walk.mp4. The relay loops video files. Use a properly framed calibration clip or the webcam.
+**Terminal A** starts the camera relay with webcam 0. For an offline test you can replace 0 with a raw video file, such as walk.mp4. The relay loops video files. Use a properly framed calibration clip or the webcam.
 
 ```powershell
 uv run --project perception python perception/robot/head_cam_relay.py --source 0 --host 127.0.0.1
 ```
 
-**Terminal B** starts the laptop follower. Stand fully in view on the mark before the first Enter. Stay on the mark until the target is locked. The second Enter enables replies. Initial model loading may take time.
+**Terminal B** starts the brain. Stand fully in view on the mark before the first Enter. Stay on the mark until the calibration is done. The second Enter enables replies. Initial model loading may take time. 500 is only a guess for a 640-pixel-wide webcam picture. See [Focal length](#focal-length---fx).
 
 ```powershell
-uv run --project perception python following/live_follow.py http://127.0.0.1:8080/stream.mjpg --policy-ip 127.0.0.1 --calibration-m 2 --goal-m 1.5 --device cpu
+uv run --project perception python following/live_follow.py --calibration-m 2 --goal-m 1.5 --fx 500 --device cpu
 ```
 
-**Terminal C** runs the policy's receiving code and velocity input in a monitor. Observe the requested and smoothed behavior with no actuators attached.
+**Terminal C** runs the policy's receiving code and the velocity and head inputs in a monitor, with no actuators attached. It reports made-up readings: the head is where the head input puts it, and the body has turned by exactly the commanded yaw.
 
 ```powershell
 uv run --project perception python following/monitor_live.py
 ```
 
-Move away while centered, then to the camera's right. Expect positive vx for the first case and negative yaw for the second. Walk out of frame, then interrupt Terminal B. Terminal C should reach zero. If B prints decisions but C never shows active, check inference latency. Each poll must finish within 450 ms, including capture and network. Use a CUDA-enabled perception environment and `--device cuda:0` if the CPU misses the deadline. Use `uv run --project perception python -m unittest discover -s following/tests -v` for deterministic checks.
+Stand still until B shows you are being followed. Move away while centered, then to the camera's right. Expect positive vx for the first case and negative yaw for the second. Walk out of frame: B prints `coast`, `wait`, and after 10 s `head_search` and `body_search`, while C shows the target head angles and the turns. The fixed webcam does not move with the pretend head and body, so where the search believes you are when you come back is made up. Interrupt B: C should reach zero velocity and `head=timeout`.
 
-## 2. Run the actual lab layout
+If B prints decisions but C never shows active, check inference latency. Each poll must finish within 450 ms, including capture. Use a CUDA-enabled perception environment and `--device cuda:0` if the CPU misses the deadline. Use `uv run --project perception python -m unittest discover -s following/tests -v` for deterministic checks.
 
-* **ROBOT_IP** serves the head camera on TCP 8080.
-* **LAPTOP_IP** is the reachable IPv4 address of the machine running YOLO and the follower.
-* **POLICY_IP** is the address the machine running booster_deploy uses to reach the laptop. If booster_deploy runs on the robot, POLICY_IP is ROBOT_IP.
+## 2. Copy the files to the robot
 
-On the K1, in the team's checkout, run the existing image relay with the camera backend installed on your robot. The ROS 2 alternative is `--source ros2 --topic YOUR_VERIFIED_RGB_TOPIC`.
+The perception weights are not in the repo. Download them once on a laptop with internet, from the Booster_8 root (leaves `yolo11n.pt` there):
 
 ```bash
-python3 perception/robot/head_cam_relay.py --source boosteros
+uv run --project perception python -c "from ultralytics import YOLO; YOLO('yolo11n.pt')"
 ```
 
-On the laptop, substitute all three addresses in this PowerShell command. The laptop listens on UDP port 8765. On the lab LAN allow inbound UDP 8765 from the policy host if the Windows firewall prompts. These packets use peer filtering and single-use request tokens. Use this on the trusted lab network.
-
-```powershell
-uv run --project perception python following/live_follow.py http://ROBOT_IP:8080/stream.mjpg --bind LAPTOP_IP --policy-ip POLICY_IP --calibration-m 2 --goal-m 1.5
-```
-
-On the Linux policy host, start in its booster_deploy folder. Set the actual path, then register the tasks once. Skip any symlink already installed. The task folder must be deployed on the machine that actually runs the inference process.
+Then copy what the three programs need, with their paths, from the Booster_8 root:
 
 ```bash
-B8_ROOT=/absolute/path/to/Booster_8
-ln -s "$B8_ROOT/deploy/booster8_deploy" tasks/booster8_deploy
-ln -s "$B8_ROOT/following/booster8_live_follow" tasks/booster8_live_follow
+rsync -av --relative --exclude __pycache__ \
+  following perception/booster8_perception perception/robot \
+  deploy/booster8_deploy checkpoints/hw3_ckpt2_tall.onnx yolo11n.pt \
+  USER@ROBOT_IP:Booster_8/
+```
+
+The packages of this repo need no installation: `live_follow.py` finds them in the copied folder. What they depend on (Ultralytics with PyTorch, `lap`, OpenCV and NumPy for the brain) has to be there. How to install those depends on the K1 model and its computer, and is not settled.
+
+On the robot, register the tasks once in its booster_deploy folder. Skip any symlink already there.
+
+```bash
+cd <path/to/booster_deploy>
+ln -s ~/Booster_8/deploy/booster8_deploy tasks/booster8_deploy
+ln -s ~/Booster_8/following/booster8_live_follow tasks/booster8_live_follow
 source .venv/bin/activate
-python scripts/deploy.py --list
-export B8_FOLLOW_LAPTOP=LAPTOP_IP
-python scripts/deploy.py --task booster8_live_follow --mujoco
+python scripts/deploy.py --list | grep booster8
 ```
 
-First start the simulated policy with the lab's prepare/start controls. Observe the receiver transition to active, turn direction, target loss and sender interruption. A fixed physical camera does not move with the simulated robot, so this tests live command delivery and gait response. The team's checkpoint has struggled with turns in place. Once the sim and gantry setup are checked, end simulation and start the same task for the physical robot using the same shell. Follow the lab's gantry procedure and operator controls. Stop any monitor or other policy poller before starting a new one.
+## Focal length (`--fx`)
+
+The search turns a person's place in the picture into an angle, so it needs the focal length `fx` **in pixels at the width of the relayed picture**. It is required, and there is no default, because the robot's camera has not been measured yet. With the camera running on the robot:
 
 ```bash
+ros2 topic list | grep -i camera_info
+ros2 topic echo --once <camera info topic>          # width: W,  k: [fx, 0, cx, 0, fy, cy, 0, 0, 1]
+curl -s http://127.0.0.1:8080/snapshot.jpg -o /tmp/relay.jpg && file /tmp/relay.jpg   # relayed width w
+```
+
+Use `--fx = k[0] * w / W`, and optionally `--cx = k[2] * w / W` (default: the middle of the picture). For example, `fx` 640 at 1280 pixels is 320 when relayed at 640. Take the CameraInfo of the same image topic that the relay shows. If there is none, put a mark straight ahead at distance Z and a second one X to its side: `fx` is their distance in relayed pixels times Z / X.
+
+A wrong value scales every angle away from the picture's center. A value that is too small makes people seem further to the side, and one that is too large makes them seem nearer the middle. Turns toward a found person then stop short or go too far until the next picture corrects them, the side last seen stays right, and with several people the search can pick the wrong one or lose a person while its head moves. Steering while following does not use `fx`. It cannot break the rules for motion: head only while the body stands, and the speed limits.
+
+## 3. Run on the robot
+
+**First on the gantry**, hand on Ctrl-C, with [deploy/README.md](../deploy/README.md#run-on-the-robot) read and head commands tried alone. Do a whole round there before the floor: follow, walk out of view, head search, body turn, found, give up, `r`.
+
+Open an SSH connection and `tmux new -s follow`, so that a lost connection does not end the programs (`tmux attach -t follow` brings them back). Use three windows (Ctrl-b c opens one, Ctrl-b n switches).
+
+**Window 1: camera relay**, with the source that works on your robot. The ROS 2 alternative is `--source ros2 --topic YOUR_VERIFIED_RGB_TOPIC`.
+
+```bash
+cd ~/Booster_8
+python3 perception/robot/head_cam_relay.py --source boosteros --host 127.0.0.1
+```
+
+**Window 2: policy.** Press **X** for the default pose, and **not A yet**.
+
+```bash
+cd <path/to/booster_deploy>
+source .venv/bin/activate
 python scripts/deploy.py --task booster8_live_follow
 ```
 
-## What changes in the code
+**Window 3: brain.** Its Python needs the packages named above.
 
-The walking policy asks for a new observation up to 10 times per second while running. Each UDP poll includes a random single-use token. The laptop opens the existing MJPEG endpoint after the poll, skips its cached first JPEG, then processes the next relay publication with the team's Detector, Tracker and Follower. It echoes the token with vx and yaw. The receiver takes one matching response before its 450 ms deadline, validates the follower's speed limits and calls commands.set(vx, 0, yaw) or commands.stop(). UDP reads are nonblocking on the policy tick. Timeouts and zero decisions request a gradual stop. A policy reset discards any outstanding request. The existing 0.5 s velocity watchdog, smoothing and gait policy still apply.
+```bash
+cd ~/Booster_8
+python3 following/live_follow.py --model yolo11n.pt --calibration-m 2 --goal-m 1.5 --fx YOUR_FX
+```
 
-The relay's next publication is newer than its cached frame. There is no sensor capture timestamp in the team's MJPEG format, so an upstream camera driver that repeats an old image is still a limitation. An occluded person or partial body can also invalidate box-height ranging. The policy host uses its own monotonic deadline so the LAN command check doesn't need synchronized clocks.
+With the robot in its default pose, one person stands fully in view at the calibration distance. Enter calibrates, the second Enter starts answering. Then press **A** in the usual way to start the policy (or `r` in the policy's window, which is something else than `r` in the brain's). The robot stands until it has seen a person for 5 pictures in a row.
 
-Main files: live_follow.py on the laptop, booster8_live_follow/protocol.py for transport, and booster8_live_follow/__init__.py for the registered policy. monitor_live.py exercises the same receiver outside of booster_deploy. Stop the laptop sender if recalibration or a new ID is needed, and calibrate again. A gradual stop is not a hardware emergency stop.
+* **Brain terminal:** prints every decision while following, and otherwise every change of state. `r` and Enter forgets everyone and starts the search over from standing still, in any state. It is the only way on after `The search gave up`, apart from restarting the policy.
+* **Policy restart:** the search starts over by itself. Nothing turns before it has decided so again.
+* **Calibration** is made once, before the first poll, and kept for everyone. A person of a different height is followed at a distance that is off in proportion: someone 10 percent taller is kept about 10 percent further away. Restart the brain to calibrate again. `--target-id` only chooses whom to calibrate on when several people are in view.
+* **Stopping:** Ctrl-C in the policy's window ends the run. Ctrl-C in the brain's window, or a crash of it, stops the robot and centers the head within about a second.
+
+To check the tasks without motors, `python scripts/deploy.py --task booster8_live_follow --mujoco` runs the same policy in booster_deploy's simulation. A fixed camera does not move with the simulated robot, so this tests command delivery and gait response only. Stop any monitor or other policy poller before starting a new one.
+
+The programs can also run on different machines on a trusted network: `--bind` and `--policy-ip` on the brain, `B8_FOLLOW_LAPTOP` (the brain's address, 127.0.0.1 if unset) and `B8_FOLLOW_PORT` for the policy. The two ends must be the same version: the message format changed, and old and new ends ignore each other.
+
+## What happens in the code
+
+**Poll.** The walking policy asks for a new observation up to 10 times per second while running. Each UDP poll carries a random single-use token, a session id that is renewed every time the policy (re)starts, the measured head yaw and pitch and body yaw, and the age of those readings. `measured_*` always means the poll and `target_*` the reply.
+
+**Brain.** It opens the relay's MJPEG endpoint after the poll, skips its cached first JPEG, then processes the next publication with Detector and Tracker. `PersonSearch.step()` runs on every poll. In `TRACK` the search says who (`follower.target_id`) and `Follower.update()` says how to walk. In every other state vx is 0 and yaw is the search's turn rate. The head angles always come from the search. Without a picture it still steps, the velocity is zero, and a short outage is over when the next picture arrives. The time of a picture is the time the poll was received, which is never later than the picture.
+
+**Reply.** The policy takes one matching response before its 450 ms deadline and calls `head.set()` and `commands.set(vx, 0, yaw)` or `commands.stop()`. It accepts vx from 0 to 0.20 m/s, yaw up to 0.30 rad/s while walking and 0.60 at vx 0 (search turns), head yaw up to 0.8 rad and pitch within the head input's limits. Anything else stops the body and centers the head. After a missed deadline only the body is stopped, so that one slow picture does not interrupt a look. The head centers by itself after 0.5 s without a new target. UDP reads are nonblocking on the policy tick. A policy reset discards any outstanding request.
+
+**Frozen readings.** If `/low_state` stops, booster_deploy keeps the last values without a timestamp. The age in the poll therefore counts from the last policy tick on which any raw reading (joint positions and velocities, orientation, angular velocity) changed. Until one has changed after a (re)start it is infinite. The search treats readings older than 0.5 s as stale: zero velocity, head held, all timers paused. **This does not protect the walking policy**, which keeps balancing on the same frozen readings. It only keeps the robot from being told to walk or turn on them.
+
+The age excludes the time a poll waits in the brain's socket, which is at most the 450 ms deadline for a reply that is still accepted. Because the age, not a time, is sent, the two ends need no common clock. The relay's next publication is newer than its cached frame. There is no sensor capture timestamp in the team's MJPEG format, so an upstream camera driver that repeats an old image is still a limitation. An occluded person or partial body can also invalidate box-height ranging.
+
+Main files: live_follow.py (brain), booster8_live_follow/protocol.py for transport, and booster8_live_follow/\_\_init\_\_.py for the registered policy. monitor_live.py exercises the same receiver outside of booster_deploy.
+
+## Not verified on hardware
+
+None of this has run on the robot.
+
+* **Body turns.** In booster_deploy's MuJoCo the default policy (`hw3_ckpt2_tall.onnx`) does not keep turning in place at 0.6 rad/s: it stops after 13 to 16 degrees, so the first body turn never reaches 90 and the search gives up when its 90 s are over. Turning toward a found person uses the same rate. `hw3_ckpt1.onnx` turns left (92 to 97 degrees per turn, a full search takes 45 s) but stalls to the right. Neither falls. The same happens without this code, with a plain yaw command. In the training simulator (`./b8 sim`) the same command keeps the default policy turning, at about 0.25 rad/s, so how the robot behaves has to be seen on the gantry and then on the floor.
+* **IMU yaw:** drift and noise of the orientation that ends the turns.
+* **Camera:** topic, intrinsics, delay, and whether a person's head and feet fit in the picture at the goal distance.
+* **Speed on the robot's computer:** each poll must be answered within 450 ms with the relay and the 50 Hz policy running next to it.
+* **The lab's own fork of booster_deploy.** This was written against upstream commit `7bb1462`.
+* Head commands and the mapping of head directions (see [deploy/README.md](../deploy/README.md#head-commands)).
