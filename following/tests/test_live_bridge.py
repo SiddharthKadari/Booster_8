@@ -10,8 +10,9 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "following"), str(ROOT / "deploy/booster8_deploy")]
 from live_follow import next_poll, next_relay_jpeg
-from protocol import PolicyLink, REPLY, ANSWER, WINDOW, reply_to
+from protocol import PolicyLink, Readings, REPLY, ANSWER, WINDOW, parse_poll, reply_to
 from follower import Follower, Decision
+from head_command import HeadCommandInput
 from velocity_command import DEFAULT_LIMITS, VelocityCommandInput
 
 
@@ -28,11 +29,12 @@ class LiveBridgeTest(unittest.TestCase):
         self.link = PolicyLink("127.0.0.1", self.sender.getsockname()[1], clock=lambda: self.t)
         self.addCleanup(self.link.close)
         self.cmd = VelocityCommandInput(**DEFAULT_LIMITS, clock=lambda: self.t)
+        self.head = HeadCommandInput(clock=lambda: self.t)
         self.follow = Follower()
         self.follow.update([person(300)], 640, 480)
 
     def tick(self):
-        self.link.update(self.cmd)
+        self.link.update(self.cmd, self.head, Readings(0., 0., 0., 0.))
         return self.cmd.step(.02)
 
     def poll(self):
@@ -79,7 +81,7 @@ class LiveBridgeTest(unittest.TestCase):
             stranger.sendto(reply_to(request, Decision("approach", vx=.2)), addr)
         self.tick()
         self.assertEqual(self.cmd.status, "waiting")
-        self.sender.sendto(REPLY.pack(ANSWER, request[4:], float("nan"), .1), addr)
+        self.sender.sendto(REPLY.pack(ANSWER, parse_poll(request).nonce, float("nan"), .1, 0., 0.), addr)
         self.tick()
         self.assertEqual(self.cmd.status, "stopped")
 
