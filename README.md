@@ -27,6 +27,7 @@ Then, depending on what you're doing:
 | What the policy observes, rewards, randomization | [docs/MDP.md](docs/MDP.md) |
 | Turn the head while the policy runs (look around) | [deploy/README.md#head-commands](deploy/README.md#head-commands) |
 | Detect and track people/objects in camera frames (YOLO + ByteTrack, off-board) | [perception/README.md](perception/README.md) |
+| Look around for a lost person (search logic only) | [perception/README.md#looking-for-a-lost-person](perception/README.md#looking-for-a-lost-person) |
 
 ## The walk-forward example
 
@@ -56,7 +57,7 @@ deploy/
   sim_walk_forward.py       ./b8 sim: MuJoCo check of a policy at a fixed forward speed, or --script / --head-script commands
   tests/                    unit tests: ./b8 python -m unittest discover -s deploy/tests
 checkpoints/              deployable .onnx policies (+ README with what each one is)
-perception/               YOLO detection + ByteTrack, own uv env (not ./b8): Detector/Tracker API + b8-detect CLI
+perception/               YOLO detection + ByteTrack + lost-person search, own uv env (not ./b8): Python API + b8-detect CLI
 scripts/                  sbatch templates (DeltaAI/Delta), job/usage helpers, export_onnx.py
 docs/                     setup, training, MDP reference
 vendor/booster_mjlab/     pinned K1 simulator + PPO (from the course repo; do not edit; see PROVENANCE.md)
