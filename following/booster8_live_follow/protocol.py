@@ -22,7 +22,6 @@ ANSWER = b"B8A2"
 VX_MAX = 0.20
 YAW_MAX_WALKING = 0.30
 YAW_MAX_STANDING = 0.60  # search turns
-HEAD_YAW_MAX = 0.8
 
 
 class Readings(NamedTuple):
@@ -89,7 +88,6 @@ class PolicyLink:
         self.pending = None
         self.sent = -math.inf
         self.session = secrets.token_bytes(8)  # in every poll, so a lost one cannot hide the restart
-        self.target_head = (0.0, 0.0)  # from the last reply
 
     def close(self):
         self.sock.close()
@@ -118,18 +116,16 @@ class PolicyLink:
             self.pending = None
             # NaN fails every comparison.
             if not (0 <= vx <= VX_MAX and abs(yaw) <= (YAW_MAX_WALKING if vx > 0 else YAW_MAX_STANDING)
-                    and abs(target_head_yaw) <= HEAD_YAW_MAX
+                    and abs(target_head_yaw) <= head.yaw_max
                     and head.pitch_min <= target_head_pitch <= head.pitch_max):
                 commands.stop()
                 head.stop()
-                self.target_head = (0.0, 0.0)
                 continue
             if vx == 0 and yaw == 0:
                 commands.stop()
             else:
                 commands.set(vx, 0.0, yaw)
             head.set(target_head_yaw, target_head_pitch)
-            self.target_head = (target_head_yaw, target_head_pitch)
         if self.pending is None and now - self.sent >= 1 / MAX_RATE_HZ:
             self.pending = secrets.token_bytes(16)
             self.sent = now

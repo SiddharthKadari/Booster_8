@@ -36,9 +36,9 @@ def main():
             head.step(.02)
             body_yaw += float(out[2]) * .02
             sample = (commands.status, round(float(out[0]), 2), round(float(out[2]), 2),
-                      head.status, *(round(a, 2) for a in link.target_head))
+                      head.status, *(round(a, 2) for a in head.angles))
             if sample != previous:
-                print("status=%s vx=%+.2f yaw=%+.2f head=%s target_head_yaw=%+.2f target_head_pitch=%+.2f" % sample,
+                print("status=%s vx=%+.2f yaw=%+.2f head=%s head_yaw=%+.2f head_pitch=%+.2f" % sample,
                       flush=True)
                 previous = sample
             time.sleep(.02)

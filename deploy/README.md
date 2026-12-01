@@ -206,6 +206,6 @@ Simulation tests passed for forward walking, forward turning, velocity limits, a
 
 The current default checkpoint performs poorly on in-place turning and small sideways or backward commands. Forward walking combined with turning works better.
 
-In booster_deploy's MuJoCo the default checkpoint stops turning in place after 7 to 26 degrees at ±0.6 rad/s, which the follower's search for a lost person relies on ([following/LIVE.md](../following/LIVE.md#not-verified-on-hardware)).
+The follower's search for a lost person relies on turning in place at 0.6 rad/s. In booster_deploy's MuJoCo, with the plain `booster8_dynamic_velocity` task and that command held for 20 s (vx 0), the default checkpoint `hw3_ckpt2_tall` turns 21 degrees left or 12 right and then stops turning. `hw3_ckpt1` keeps turning left (about 32 degrees/s) and stops after 19 degrees right. The figures with the whole follower and in the training simulator are in [following/LIVE.md](../following/LIVE.md#not-verified-on-hardware).
 
 **Not yet completed:** real K1 hardware testing. The lab's `booster_deploy` version must also be confirmed before deployment.

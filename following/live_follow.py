@@ -78,9 +78,9 @@ def next_poll(sock, policy_ip):
 class Brain:
     """One PersonSearch step, and one Follower step while it tracks, per poll."""
 
-    def __init__(self, follower, fx, cx=None, search=None, clock=time.monotonic):
+    def __init__(self, follower, fx, cx=None, clock=time.monotonic):
         self.follower, self.fx, self.cx = follower, fx, cx
-        self.search = search or PersonSearch()
+        self.search = PersonSearch()
         self.clock = clock
         self.session = None
         self.sent_yaw = 0.0
@@ -88,7 +88,7 @@ class Brain:
         self.reported = None
 
     def reset(self):
-        """Start the search over: the policy (re)started or the operator asked. Keeps the calibration."""
+        """Operator call: start the search over. Keeps the head command and the calibration."""
         self.search.reset()
         self.sent_yaw = 0.0
 
@@ -97,7 +97,8 @@ class Brain:
         poll = parse_poll(packet)
         if poll.session != self.session:
             self.session = poll.session
-            self.reset()
+            self.search = PersonSearch(self.search.settings)
+            self.sent_yaw = 0.0
             print("Policy (re)started: the search starts over.", flush=True)
         frame = None
         try:
@@ -107,6 +108,8 @@ class Brain:
             print(f"Camera unavailable: {exc}", file=sys.stderr)
         measured = poll.readings
         read_at = received - measured.age
+        if not measured.age <= self.search.settings.stale_s:
+            measured = measured._replace(measured_head_yaw=math.nan, measured_head_pitch=math.nan)
         out = self.out = self.search.step(
             self.clock(), frame=frame, head_yaw=measured.measured_head_yaw, head_pitch=measured.measured_head_pitch,
             joint_time=read_at, body_yaw=measured.measured_body_yaw, body_time=read_at,

@@ -25,7 +25,7 @@ import live_follow
 import monitor_live
 import protocol
 from booster8_perception.detector import Detection
-from booster8_perception.search import PersonSearch, SearchOutput, State, wrap
+from booster8_perception.search import PersonSearch, SearchOutput, SearchSettings, State, wrap
 from follower import Decision, Follower
 from head_command import HeadCommandInput
 from live_follow import Brain, next_poll
@@ -120,7 +120,6 @@ class LinkTest(unittest.TestCase):
                 np.testing.assert_allclose(self.cmd.target, (vx, 0, yaw), rtol=1e-6)
                 self.assertEqual(self.head.status, "active")
                 self.assertEqual(tuple(self.head._target), (head_yaw, head_pitch))
-                self.assertEqual(self.link.target_head, (head_yaw, head_pitch))
 
     def test_zero_velocity_stops_and_still_turns_the_head(self):
         self.answer(.2)
@@ -225,14 +224,22 @@ class BrainTest(unittest.TestCase):
 
     def setUp(self):
         self.calls, self.resets = [], 0
-        self.search = SimpleNamespace(step=self.step, reset=self.reset)
+        self.search = SimpleNamespace(step=self.step, reset=self.reset, settings=SearchSettings())
+        self.built = []  # the settings of every search the brain makes
+        patch = mock.patch("live_follow.PersonSearch", self.build)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.out = SearchOutput(State.WAIT, 0., 0., 0., 0., 0., False, None, None)
-        self.brain = Brain(calibrated(), FX, search=self.search, clock=lambda: 50.3)
+        self.brain = Brain(calibrated(), FX, clock=lambda: 50.3)
         self.people = [box(320, 200, 7)]
 
     def step(self, now, **kwargs):
         self.calls.append(dict(kwargs, now=now))
         return self.out
+
+    def build(self, settings=None):
+        self.built.append(settings)
+        return self.search
 
     def reset(self):
         self.resets += 1
@@ -263,14 +270,17 @@ class BrainTest(unittest.TestCase):
         self.answer()
         self.assertEqual(self.calls[0]["frame"].cx, 311.)
 
-    def test_unknown_age_is_stale(self):
-        search = PersonSearch()
-        self.brain.search = search
-        for readings in (Readings(0, 0, 0, math.inf), Readings(0, 0, 0, .6), Readings(math.nan, 0, 0, 0)):
-            self.answer(readings=readings)
+    def test_stale_readings_hold_still_and_give_no_head_target(self):
+        self.search = PersonSearch()
+        self.brain.search = self.search
+        for readings in (Readings(.8, .4, 0, math.inf), Readings(.8, .4, 0, .6), Readings(.8, .4, 0, math.nan),
+                         Readings(math.nan, 0, 0, 0)):
+            self.assertEqual(self.answer(readings=readings), (0, 0, 0, 0), readings)
             self.assertTrue(self.brain.out.stale, readings)
-        self.answer(received=50.2)
+        self.assertEqual(self.answer(readings=Readings(.3, .1, 0, 0)), (0, 0, .3, .1))
         self.assertFalse(self.brain.out.stale)
+        self.assertEqual(self.answer(readings=Readings(.8, .4, 0, .6)), (0, 0, .3, .1))
+        self.assertTrue(self.brain.out.stale)
 
     def test_track_uses_the_follower_with_the_search_target(self):
         self.output(State.TRACK, target=7)
@@ -312,10 +322,19 @@ class BrainTest(unittest.TestCase):
                 self.assertEqual(self.answer(mock.Mock(side_effect=error)), (0, 0, 0, 0))
                 self.assertEqual(self.decision.state, "camera_error")
 
-    def test_reset_on_every_new_session_also_the_first(self):
-        for session, resets in [(b"aaaaaaaa", 1), (b"aaaaaaaa", 1), (b"bbbbbbbb", 2), (b"bbbbbbbb", 2)]:
+    def test_fresh_search_with_the_same_settings_on_every_new_session_also_the_first(self):
+        self.built.clear()
+        for session, searches in [(b"aaaaaaaa", 1), (b"aaaaaaaa", 1), (b"bbbbbbbb", 2), (b"bbbbbbbb", 2)]:
             self.answer(session=session)
-            self.assertEqual(self.resets, resets)
+            self.assertEqual(len(self.built), searches)
+            self.assertIs(self.built[-1], self.search.settings)
+
+    def test_operator_reset_keeps_the_search(self):
+        self.answer()
+        self.built.clear()
+        self.brain.reset()
+        self.answer()
+        self.assertEqual((self.resets, self.built), (1, []))
 
     def test_calibration_survives_reset_and_target_change(self):
         reference = self.brain.follower.reference_height
@@ -592,7 +611,7 @@ class PolicySideTest(unittest.TestCase):
 
 
 class MonitorTest(unittest.TestCase):
-    def test_feeds_plausible_readings_and_shows_head_targets(self):
+    def test_feeds_plausible_readings_and_shows_head_angles(self):
         """A real brain answers the monitor with a left turn and a head target."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.addCleanup(sock.close)
@@ -623,7 +642,7 @@ class MonitorTest(unittest.TestCase):
                 mock.patch.object(monitor_live, "HeadCommandInput", head), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             monitor_live.main()
-        self.assertIn("head=active target_head_yaw=+0.30 target_head_pitch=+0.10", out.getvalue())
+        self.assertIn("head=active head_yaw=+0.30 head_pitch=+0.10", out.getvalue())
         first, last = polls[0].readings, polls[-1].readings
         self.assertEqual(first, STILL)
         self.assertEqual((last.measured_head_yaw, last.measured_head_pitch, last.age), (.3, .1, 0))
@@ -771,6 +790,17 @@ class Sim:
         self.until(State.TRACK, timeout=10)
         return self
 
+    def looks(self):
+        """Step to the end of the head search. Returns the angles that the head rested at."""
+        rested, target, steps = [], None, 0
+        while self.brain.out.state is State.HEAD_SEARCH:
+            self.step()
+            steps = steps + 1 if self.brain.out.head_yaw == target and abs(self.head - target) < .1 else 0
+            target = self.brain.out.head_yaw
+            if steps == round(.5 / DT):  # dwell_s is 0.6
+                rested.append(round(target, 6))
+        return rested
+
     def turning(self):
         end = self.t + 60
         while not (self.brain.out.state is State.BODY_SEARCH and abs(self.rate) > .3):
@@ -786,7 +816,7 @@ class ClosedLoop:
         return Sim(self, self.fx, **kwargs)
 
     def test_follow_lose_search_turn_find_and_follow_again(self):
-        for latency in (.04, .1, .3):
+        for latency in (.04, .1, .2, .3):
             for side in (1, -1):
                 with self.subTest(latency=latency, side=side):
                     s = self.sim(latency=latency).track()
@@ -823,6 +853,17 @@ class ClosedLoop:
                     self.assertEqual([state for state in s.states if state is not State.COAST],
                                      [State.WAIT, State.TRACK, State.WAIT, State.HEAD_SEARCH, State.BODY_SEARCH,
                                       State.HEAD_SEARCH, State.FOUND, State.TRACK])
+
+    def test_head_search_rests_at_all_five_angles(self):
+        for latency in (.1, .2):
+            for side in (1, -1):
+                with self.subTest(latency=latency, side=side):
+                    s = self.sim(latency=latency).track()
+                    s.place(1, side * .5)
+                    s.run(.3)
+                    s.people.clear()
+                    s.until(State.HEAD_SEARCH)
+                    self.assertEqual(s.looks(), [side * a for a in (0, .4, .8, -.4, -.8)])
 
     def test_different_person_resumes_with_new_id(self):
         s = self.sim().track()
@@ -868,6 +909,25 @@ class ClosedLoop:
                     self.assertEqual(float(s.cmd.command[2]), 0)
                 self.assertIs(s.brain.out.state, State.WAIT)
                 s.until(State.BODY_SEARCH)
+
+    def test_policy_restart_during_a_look_does_not_swing_the_head(self):
+        for frozen in (False, True):
+            for drop_polls in (0, 1):
+                with self.subTest(frozen=frozen, drop_polls=drop_polls):
+                    s = self.sim().track()
+                    s.people.clear()
+                    s.until(State.HEAD_SEARCH)
+                    while abs(s.brain.out.head_yaw) < .8 or abs(s.head) < .75:
+                        s.step()
+                    s.frozen = frozen  # at the old head angle
+                    self.restart_policy(s)
+                    s.drop_polls = drop_polls
+                    for _ in range(round(9.5 / DT)):
+                        s.step()
+                        self.assertAlmostEqual(s.head, 0)
+                    self.assertIs(s.brain.out.state, State.WAIT)
+                    s.frozen = False
+                    s.until(State.BODY_SEARCH)
 
     def test_frozen_readings(self):
         for setup in ("track", "turn"):

@@ -38,9 +38,9 @@ uv run --project perception python following/live_follow.py --calibration-m 2 --
 uv run --project perception python following/monitor_live.py
 ```
 
-Stand still until B shows you are being followed. Move away while centered, then to the camera's right. Expect positive vx for the first case and negative yaw for the second. Walk out of frame: B prints `coast`, `wait`, and after 10 s `head_search` and `body_search`, while C shows the target head angles and the turns. The fixed webcam does not move with the pretend head and body, so where the search believes you are when you come back is made up. Interrupt B: C should reach zero velocity and `head=timeout`.
+Stand still until B shows you are being followed. Move away while centered, then to the camera's right. Expect positive vx for the first case and negative yaw for the second. Walk out of frame: B prints `coast`, `wait`, and after 10 s `head_search` and `body_search`, while C shows the head angles and the turns. The fixed webcam does not move with the pretend head and body, so where the search believes you are when you come back is made up. Interrupt B: C should reach zero velocity and `head=timeout`.
 
-If B prints decisions but C never shows active, check inference latency. Each poll must finish within 450 ms, including capture. Use a CUDA-enabled perception environment and `--device cuda:0` if the CPU misses the deadline. Use `uv run --project perception python -m unittest discover -s following/tests -v` for deterministic checks.
+If B prints decisions but C never shows active, check inference latency. Each poll must finish within 450 ms, including capture, and faster for a full look around (see **Cycle time** in [section 3](#3-run-on-the-robot)). Use a CUDA-enabled perception environment and `--device cuda:0` if the CPU misses the deadline. Use `uv run --project perception python -m unittest discover -s following/tests -v` for deterministic checks.
 
 ## 2. Copy the files to the robot
 
@@ -113,10 +113,15 @@ cd ~/Booster_8
 python3 following/live_follow.py --model yolo11n.pt --calibration-m 2 --goal-m 1.5 --fx YOUR_FX
 ```
 
-With the robot in its default pose, one person stands fully in view at the calibration distance. Enter calibrates, the second Enter starts answering. Then press **A** in the usual way to start the policy (or `r` in the policy's window, which is something else than `r` in the brain's). The robot stands until it has seen a person for 5 pictures in a row.
+With the robot in its default pose, one person stands fully in view at the calibration distance. Enter calibrates, the second Enter starts answering. Then press **A** in the usual way to start the policy (or `r` in the policy's window, which is something else than `r` in the brain's). The robot stands at first. Once it has seen a person in 5 pictures in a row, it turns toward them and follows. **With nobody confirmed for 10 s, it looks around and then turns its body**, up to three times 90 degrees at 0.6 rad/s. Stay clear of it.
 
 * **Brain terminal:** prints every decision while following, and otherwise every change of state. `r` and Enter forgets everyone and starts the search over from standing still, in any state. It is the only way on after `The search gave up`, apart from restarting the policy.
-* **Policy restart:** the search starts over by itself. Nothing turns before it has decided so again.
+* **Policy restart:** the search starts over by itself. Nothing turns before it has decided so again, and the head command starts from where the head is measured then.
+* **Cycle time:** the link tolerates replies up to 450 ms after the poll, but a full look at all five angles needs a poll cycle under about 0.25 s. Slower cycles skip angles on the far side (the side looked at second), because the head target moves at most 0.08 rad per cycle and an angle not reached in 4 s is passed over. To see the cycle time, count the decisions while the robot is following, one line per cycle: start the brain with `| tee /tmp/brain.log` at the end, and run this in another window. 10 s divided by the number it prints is the cycle time, so it should print more than 40.
+
+  ```bash
+  timeout --foreground 10 tail -n 0 -f /tmp/brain.log | grep -c vx=
+  ```
 * **Calibration** is made once, before the first poll, and kept for everyone. A person of a different height is followed at a distance that is off in proportion: someone 10 percent taller is kept about 10 percent further away. Restart the brain to calibrate again. `--target-id` only chooses whom to calibrate on when several people are in view.
 * **Stopping:** Ctrl-C in the policy's window ends the run. Ctrl-C in the brain's window, or a crash of it, stops the robot and centers the head within about a second.
 
@@ -132,7 +137,7 @@ The programs can also run on different machines on a trusted network: `--bind` a
 
 **Reply.** The policy takes one matching response before its 450 ms deadline and calls `head.set()` and `commands.set(vx, 0, yaw)` or `commands.stop()`. It accepts vx from 0 to 0.20 m/s, yaw up to 0.30 rad/s while walking and 0.60 at vx 0 (search turns), head yaw up to 0.8 rad and pitch within the head input's limits. Anything else stops the body and centers the head. After a missed deadline only the body is stopped, so that one slow picture does not interrupt a look. The head centers by itself after 0.5 s without a new target. UDP reads are nonblocking on the policy tick. A policy reset discards any outstanding request.
 
-**Frozen readings.** If `/low_state` stops, booster_deploy keeps the last values without a timestamp. The age in the poll therefore counts from the last policy tick on which any raw reading (joint positions and velocities, orientation, angular velocity) changed. Until one has changed after a (re)start it is infinite. The search treats readings older than 0.5 s as stale: zero velocity, head held, all timers paused. **This does not protect the walking policy**, which keeps balancing on the same frozen readings. It only keeps the robot from being told to walk or turn on them.
+**Frozen readings.** If `/low_state` stops, booster_deploy keeps the last values without a timestamp. The age in the poll therefore counts from the last policy tick on which any raw reading (joint positions and velocities, orientation, angular velocity) changed. Until one has changed after a (re)start it is infinite. The search treats readings older than 0.5 s as stale: zero velocity, head held (centered if none have been fresh since the (re)start), all timers paused. **This does not protect the walking policy**, which keeps balancing on the same frozen readings. It only keeps the robot from being told to walk or turn on them.
 
 The age excludes the time a poll waits in the brain's socket, which is at most the 450 ms deadline for a reply that is still accepted. Because the age, not a time, is sent, the two ends need no common clock. The relay's next publication is newer than its cached frame. There is no sensor capture timestamp in the team's MJPEG format, so an upstream camera driver that repeats an old image is still a limitation. An occluded person or partial body can also invalidate box-height ranging.
 
@@ -142,9 +147,19 @@ Main files: live_follow.py (brain), booster8_live_follow/protocol.py for transpo
 
 None of this has run on the robot.
 
-* **Body turns.** In booster_deploy's MuJoCo the default policy (`hw3_ckpt2_tall.onnx`) does not keep turning in place at 0.6 rad/s: it stops after 13 to 16 degrees, so the first body turn never reaches 90 and the search gives up when its 90 s are over. Turning toward a found person uses the same rate. `hw3_ckpt1.onnx` turns left (92 to 97 degrees per turn, a full search takes 45 s) but stalls to the right. Neither falls. The same happens without this code, with a plain yaw command. In the training simulator (`./b8 sim`) the same command keeps the default policy turning, at about 0.25 rad/s, so how the robot behaves has to be seen on the gantry and then on the floor.
+* **Body turns.** The default policy (`hw3_ckpt2_tall.onnx`) does not complete one in booster_deploy's MuJoCo, and turning toward a found person uses the same rate. It keeps turning in the training simulator, so how the robot behaves has to be seen on the gantry and then on the floor. All measured turning in place at a commanded yaw of 0.6 rad/s and vx 0 (booster_deploy `7bb1462`, `K1_22dof.xml`):
+
+  | Simulator and code | Checkpoint | Left | Right |
+  |---|---|---|---|
+  | booster_deploy MuJoCo, plain `booster8_dynamic_velocity` task without this code, command held 20 s | `hw3_ckpt2_tall` | stops after 21 degrees | stops after 12 degrees |
+  | | `hw3_ckpt1` | keeps turning, about 32 degrees/s | stops after 19 degrees |
+  | booster_deploy MuJoCo, everything here (`booster8_live_follow`, `PersonSearch`, scripted person), one search turn | `hw3_ckpt2_tall` | stalls after 16 degrees | stalls after 13 to 16 degrees (runs with fx 432 and 320) |
+  | | `hw3_ckpt1` | three turns of 92 to 97 degrees, full search 44.8 s | stalls after 20 degrees |
+  | Training simulator (`./b8 sim`), command held 20 s | `hw3_ckpt2_tall` | keeps turning, mean 0.27 rad/s | keeps turning, mean 0.24 rad/s |
+
+  With everything here, `hw3_ckpt2_tall` gives up in the first turn when the 90 s are over. The trunk tilted at most 7.2 degrees with it and 11.4 with `hw3_ckpt1` turning left. No run fell.
 * **IMU yaw:** drift and noise of the orientation that ends the turns.
 * **Camera:** topic, intrinsics, delay, and whether a person's head and feet fit in the picture at the goal distance.
-* **Speed on the robot's computer:** each poll must be answered within 450 ms with the relay and the 50 Hz policy running next to it.
+* **Speed on the robot's computer:** each poll must be answered within 450 ms, and within about 0.25 s for a full look around, with the relay and the 50 Hz policy running next to it.
 * **The lab's own fork of booster_deploy.** This was written against upstream commit `7bb1462`.
 * Head commands and the mapping of head directions (see [deploy/README.md](../deploy/README.md#head-commands)).
