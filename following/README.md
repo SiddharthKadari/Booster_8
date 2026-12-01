@@ -63,7 +63,7 @@ Use booster_deploy's usual prepare/start controls. Inspect the command transitio
 
 ## Connection to live deployment
 
-The walking policy already owns the joint commands and the `VelocityCommandInput` instance. When integrating fresh observations in that same process, call `follower.update(tracks, width, height).apply(commands)` per new frame. The policy calls `commands.step(policy_dt)` on its own clock. When perception runs in a different process, as on the robot, [LIVE.md](LIVE.md) describes the link: `live_follow.py` combines this follower with the lost-person search and head control, and `booster8_live_follow` is the policy side. Freshness is checked at the receiver because the current MJPEG feed supplies no capture timestamps. CSV replay is registered only for MuJoCo.
+The walking policy already owns the joint commands and the `VelocityCommandInput` instance. When integrating fresh observations in that same process, call `follower.update(tracks, width, height).apply(commands)` per new frame. The policy calls `commands.step(policy_dt)` on its own clock. When perception runs in a different process, as on the robot, [LIVE.md](LIVE.md) describes the link: `live_follow.py` combines this follower with the lost-person search and head control, and `booster8_live_follow` is the policy side. Freshness is checked at the receiver because the live follower does not use capture timestamps. CSV replay is registered only for MuJoCo.
 
 ## Reference implementation
 
