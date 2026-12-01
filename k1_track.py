@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Detect + track objects on the K1 camera and stream the annotated view to a browser.
+"""Detect, track and locate objects on the K1 camera; publish them and stream the annotated view.
+
+Pipeline: colour image -> YOLO -> ByteTrack -> depth layer -> list of objects, published on
+OBJECTS_TOPIC as JSON: [{"id", "class", "conf", "theta", "proximity"}, ...] (see depth.py).
 
     python3 k1_track.py                         # robot: reads CAMERA_TOPIC below
     python3 k1_track.py --no-detect             # robot: camera only (no YOLO install needed)
     python3 k1_track.py --source clip.mp4       # laptop: video file (loops), webcam index, or URL
     python3 k1_track.py --source http://<robot-ip>:8080/stream.mjpg --port 8081   # laptop does the detection
 
-Then open http://<host>:<port> in a browser. Read-only: sends no commands to the robot.
+Then open http://<host>:<port> in a browser. Publishes perception only: never commands the robot.
 """
 import argparse
+import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,11 +21,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from depth import locate
+
 # ---- ROS 2 settings: check on the robot with `ros2 topic list -t`, then set these ----
 CAMERA_TOPIC = "/boostercamera/head/rgb"   # not yet confirmed on our K1
 CAMERA_TYPE = "sensor_msgs/msg/Image"      # or "sensor_msgs/msg/CompressedImage"
+DEPTH_TOPIC = "/boostercamera/head/depth"  # not yet confirmed; sensor_msgs/msg/Image aligned to the colour image
+OBJECTS_TOPIC = "/team8/objects"           # we publish std_msgs/msg/String holding a JSON list
 NODE_NAME = "team8_k1_track"
-# This script only subscribes; it publishes nothing.
 
 
 class Latest:
@@ -68,14 +75,32 @@ def ros_to_bgr(msg):
     raise ValueError(f"unsupported encoding {msg.encoding!r}")
 
 
+def ros_depth(msg):
+    """Depth sensor_msgs Image -> HxW array in the camera's units (REP 118: 16UC1 mm, 32FC1 m)."""
+    dtype = {"16uc1": np.uint16, "mono16": np.uint16, "32fc1": np.float32}.get(msg.encoding.lower())
+    if dtype is None:
+        raise ValueError(f"unsupported depth encoding {msg.encoding!r}")
+    return np.frombuffer(msg.data, dtype).reshape(msg.height, -1)[:, :msg.width]
+
+
 def start_ros():
+    """Subscribe to colour and depth, and return a function that publishes the object list."""
     import rclpy
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import CompressedImage, Image
+    from std_msgs.msg import String
+
+    latest_depth = [None]
+
+    def on_depth(msg):
+        try:
+            latest_depth[0] = ros_depth(msg)
+        except ValueError as e:
+            print(e)
 
     def on_image(msg):
         try:
-            FRAMES.put(ros_to_bgr(msg))
+            FRAMES.put((ros_to_bgr(msg), latest_depth[0]))  # pair each colour frame with the newest depth
         except ValueError as e:
             print(e)
 
@@ -83,8 +108,11 @@ def start_ros():
     node = rclpy.create_node(NODE_NAME)
     msg_type = CompressedImage if CAMERA_TYPE.endswith("CompressedImage") else Image
     node.create_subscription(msg_type, CAMERA_TOPIC, on_image, qos_profile_sensor_data)
+    node.create_subscription(Image, DEPTH_TOPIC, on_depth, qos_profile_sensor_data)
+    publisher = node.create_publisher(String, OBJECTS_TOPIC, 10)
     threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
-    print(f"reading ROS topic {CAMERA_TOPIC} [{CAMERA_TYPE}]")
+    print(f"reading {CAMERA_TOPIC} [{CAMERA_TYPE}] and {DEPTH_TOPIC}, publishing {OBJECTS_TOPIC}")
+    return lambda objects: publisher.publish(String(data=json.dumps(objects)))
 
 
 def start_opencv(source):
@@ -98,7 +126,7 @@ def start_opencv(source):
         while True:
             ok, frame = cap.read()
             if ok:
-                FRAMES.put(frame)
+                FRAMES.put((frame, None))  # no depth from OpenCV sources
                 time.sleep(dt)  # play files at their real frame rate, like a live camera
             elif is_file:
                 cap.set(cv2.CAP_PROP_POS_FRAMES, 0)  # loop the file
@@ -166,10 +194,11 @@ def main():
     ap.add_argument("--port", type=int, default=8080)
     args = ap.parse_args()
 
+    publish = None  # only the ROS path publishes
     if args.source is not None:
         start_opencv(args.source)
     else:
-        start_ros()
+        publish = start_ros()
 
     detector = tracker = None
     if not args.no_detect:
@@ -188,17 +217,24 @@ def main():
     seq, count, fps, last = 0, 0, 0.0, time.time()
     try:
         while True:
-            frame, seq_new = FRAMES.wait(seq)
+            item, seq_new = FRAMES.wait(seq)
             if seq_new == seq:
                 print("no camera frames for 5 s")
                 continue
             seq = seq_new
+            frame, depth = item
+            camera_width = frame.shape[1]
             if args.width and frame.shape[1] > args.width:
                 frame = cv2.resize(frame, (args.width, frame.shape[0] * args.width // frame.shape[1]))
 
             tracks = tracker.update(detector(frame)) if detector else []
-            for t in tracks:
-                draw(frame, t.xyxy, f"#{t.track_id} {t.class_name} {t.conf:.2f}", color(t.track_id))
+            objects = locate(tracks, depth, frame.shape, camera_width)
+            if publish:
+                publish(objects)
+
+            for t, o in zip(tracks, objects):
+                prox = "-" if o["proximity"] is None else f"{o['proximity']:.4g}"
+                draw(frame, t.xyxy, f"#{o['id']} {o['class']} th={o['theta']:.4g} d={prox}", color(o["id"]))
             for bgr, thick in (((0, 0, 0), 5), ((0, 255, 0), 2)):  # green text, black outline
                 cv2.putText(frame, f"{fps:.1f} fps  {len(tracks)} tracks", (8, 22), cv2.FONT_HERSHEY_SIMPLEX,
                             0.6, bgr, thick, cv2.LINE_AA)
@@ -207,10 +243,9 @@ def main():
             count += 1
             if time.time() - last >= 1.0:
                 fps, count, last = count / (time.time() - last), 0, time.time()
-                h, w = frame.shape[:2]
-                summary = ", ".join(f"#{t.track_id} {t.class_name} at ({(t.xyxy[0] + t.xyxy[2]) / 2:.0f},"
-                                    f"{(t.xyxy[1] + t.xyxy[3]) / 2:.0f})" for t in tracks)
-                print(f"{fps:5.1f} fps  {w}x{h}  {len(tracks)} tracks  {summary}", flush=True)
+                depth_info = "no depth" if depth is None else f"depth {depth.shape[1]}x{depth.shape[0]}"
+                print(f"{fps:5.1f} fps  {frame.shape[1]}x{frame.shape[0]}  {depth_info}  {json.dumps(objects)}",
+                      flush=True)
     except KeyboardInterrupt:
         pass
 
