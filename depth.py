@@ -18,7 +18,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-THETA_PER_PIXEL = 1.0   # calibrate later; use a negative value for ROS's left-positive convention
+THETA_PER_PIXEL = 0.25   # calibrate later; use a negative value for ROS's left-positive convention
 PROXIMITY_SCALE = 1.0   # depth units -> proximity units, e.g. 0.001 turns 16UC1 millimetres into metres
 ERODE_PX = 2            # pixels trimmed off each mask edge (at 640 px frame width) before taking depth
 PATCH_X = (0.3, 0.7)    # fallback patch columns, as fractions of box width
