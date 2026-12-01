@@ -94,6 +94,7 @@ class Track:
         self.track_id: int | None = None  # set on confirmation
         self.conf, self.class_id = float(det.conf), int(det.class_id)
         self.class_name = getattr(det, "class_name", str(self.class_id))
+        self.det = det  # the detection matched most recently, e.g. to reach its mask
         self.last_frame = frame
         self.lost = False
 
@@ -112,6 +113,7 @@ class Track:
         self.kf.update(xyxy_to_xyah(det.xyxy))
         self.conf, self.class_id = float(det.conf), int(det.class_id)
         self.class_name = getattr(det, "class_name", self.class_name)
+        self.det = det
         self.last_frame = frame
         self.lost = False
 

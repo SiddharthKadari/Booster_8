@@ -4,7 +4,8 @@
     for det in detector(frame):          # frame: HxWx3 uint8 BGR array, as cv2 returns
         print(det.class_name, det.conf, det.xyxy)
 
-Works with any Ultralytics detect model: .pt weights, or an .onnx / .engine export.
+Works with any Ultralytics detect or segment model: .pt weights, or an .onnx / .engine export.
+Segment models (*-seg.pt) also fill det.mask: an HxW bool array, True on the object's pixels.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from typing import Iterable
 
 import numpy as np
 
-DEFAULT_MODEL = Path(__file__).resolve().parent / "yolo11n.pt"
+DEFAULT_MODEL = Path(__file__).resolve().parent / "yolo11n-seg.pt"
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,7 @@ class Detection:
     conf: float  # 0 to 1
     class_id: int
     class_name: str
+    mask: np.ndarray | None = None  # HxW bool, same size as the input image; None for detect models
 
 
 class ObjectDetector:
@@ -53,12 +55,14 @@ class ObjectDetector:
         if not (isinstance(image, np.ndarray) and image.ndim == 3 and image.shape[2] == 3):
             raise ValueError("expected an HxWx3 BGR numpy array")
         result = self.model.predict(image, conf=self.conf, iou=self.iou, imgsz=self.imgsz,
-                                    classes=self.class_ids, device=self.device, verbose=False)[0]
+                                    classes=self.class_ids, device=self.device, verbose=False,
+                                    retina_masks=True)[0]  # masks at input-image size, not network size
         boxes = result.boxes
         xyxy = boxes.xyxy.cpu().numpy()
         conf = boxes.conf.cpu().numpy()
         cls = boxes.cls.cpu().numpy().astype(int)
-        return [Detection(tuple(float(v) for v in b), float(s), int(k), self.names[int(k)])
-                for b, s, k in zip(xyxy, conf, cls)]
+        masks = [None] * len(xyxy) if result.masks is None else result.masks.data.cpu().numpy().astype(bool)
+        return [Detection(tuple(float(v) for v in b), float(s), int(k), self.names[int(k)], m)
+                for b, s, k, m in zip(xyxy, conf, cls, masks)]
 
     detect = __call__

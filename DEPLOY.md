@@ -1,16 +1,16 @@
 # Deploy detection + tracking + depth on the K1
 
 `k1_track.py` reads the K1 head camera's colour and depth images (ROS 2), runs
-YOLO11n → ByteTrack → depth layer, and publishes the objects it finds on `/team8/objects`.
+YOLO11n-seg → ByteTrack → depth layer, and publishes the objects it finds on `/team8/objects`.
 It also streams the annotated video to your browser. It never commands the robot.
 
 Each message is a `std_msgs/msg/String` holding a JSON list:
 `[{"id": 3, "class": "person", "conf": 0.91, "theta": -112.0, "proximity": 1840.0}, ...]`
 
 - `theta`: the box centre's offset from the image centreline in camera pixels, times `THETA_PER_PIXEL`. Positive means right of centre.
-- `proximity`: the median depth of the box's central patch (the torso, for a person), times `PROXIMITY_SCALE`. It is `null` when there is no valid depth.
+- `proximity`: the median depth over the object's segmentation mask, with its edges trimmed, times `PROXIMITY_SCALE`. If the mask has too little valid depth, it falls back to the box's central patch. It is `null` when neither has valid depth.
 
-Files: `k1_track.py` (ROS I/O, stream), `depth.py` (depth layer), `requirements.txt`, plus copies from `../cv`: `object_detect.py`, `bytetrack.py`, `yolo11n.pt`.
+Files: `k1_track.py` (ROS I/O, stream), `depth.py` (depth layer), `requirements.txt`, `yolo11n-seg.pt` (default model), plus from `../cv`: `object_detect.py`, `bytetrack.py`, `yolo11n.pt`.
 
 ## 1. Test on your laptop first
 
@@ -19,7 +19,7 @@ cd Booster_8
 ../cv/.venv/bin/python k1_track.py --source ../cv/data/indoor_mall.mp4
 ```
 
-Open http://localhost:8080. You should see boxes labelled `#id class th=… d=-`. There is no depth from a video file, so `d=-` is expected.
+Open http://localhost:8080. You should see tinted masks and boxes labelled `#id class th=… d=-`. There is no depth from a video file, so `d=-` is expected.
 
 ## 2. Copy to the robot and log in
 
@@ -84,7 +84,7 @@ ffmpeg -f mpjpeg -i http://localhost:8080/stream.mjpg -t 30 run.mp4
 
 ## Options
 
-`--source` file, webcam index or URL · `--no-detect` · `--imgsz` (320 is faster) ·
+`--source` file, webcam index or URL · `--no-detect` · `--model yolo11n.pt` (no masks, ~1/3 faster, box patch only) · `--imgsz` (320 is faster) ·
 `--classes person` · `--device cpu|cuda:0|mps` · `--width` (default 640) · `--port` (default 8080)
 
 ## If something fails

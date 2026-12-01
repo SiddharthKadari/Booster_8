@@ -233,6 +233,9 @@ def main():
                 publish(objects)
 
             for t, o in zip(tracks, objects):
+                mask = getattr(t.det, "mask", None)
+                if mask is not None:  # tint the object's pixels in its track colour
+                    frame[mask] = (0.6 * frame[mask] + 0.4 * np.array(color(o["id"]))).astype(np.uint8)
                 prox = "-" if o["proximity"] is None else f"{o['proximity']:.4g}"
                 draw(frame, t.xyxy, f"#{o['id']} {o['class']} th={o['theta']:.4g} d={prox}", color(o["id"]))
             for bgr, thick in (((0, 0, 0), 5), ((0, 255, 0), 2)):  # green text, black outline
