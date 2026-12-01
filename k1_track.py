@@ -24,9 +24,9 @@ import numpy as np
 from depth import locate
 
 # ---- ROS 2 settings: check on the robot with `ros2 topic list -t`, then set these ----
-CAMERA_TOPIC = "/boostercamera/head/rgb"   # not yet confirmed on our K1
-CAMERA_TYPE = "sensor_msgs/msg/Image"      # or "sensor_msgs/msg/CompressedImage"
-DEPTH_TOPIC = "/boostercamera/head/depth"  # not yet confirmed; sensor_msgs/msg/Image aligned to the colour image
+CAMERA_TOPIC = "/boostercamera/head/rgb"   # seen in `ros2 topic list` on our K1
+CAMERA_TYPE = "sensor_msgs/msg/Image"      # type not yet confirmed; or "sensor_msgs/msg/CompressedImage"
+DEPTH_TOPIC = "/boostercamera/head/depth"  # seen on our K1; type/alignment to the colour image not yet confirmed
 OBJECTS_TOPIC = "/team8/objects"           # we publish std_msgs/msg/String holding a JSON list
 NODE_NAME = "team8_k1_track"
 
