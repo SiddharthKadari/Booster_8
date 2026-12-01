@@ -94,18 +94,25 @@ class Brain:
 
     def answer(self, packet, received, observe):
         """(reply, decision) for a poll received at this time. observe() returns (tracks, width, height)."""
+        frame, height = None, 0
+        try:
+            tracks, width, height = observe()
+            frame = Frame(received, tracks, width, self.fx, self.cx)  # fetched after the poll, so no older than this
+        except (OSError, ValueError, HTTPException) as exc:
+            print(f"Camera unavailable: {exc}", file=sys.stderr)
+        def follow():
+            return self.follower.update(frame.detections, frame.width, height)
+
+        return self.answer_frame(packet, received, frame, follow)
+
+    def answer_frame(self, packet, received, frame, follow):
+        """Answer from a frame timestamped at acquisition, in the same clock as received."""
         poll = parse_poll(packet)
         if poll.session != self.session:
             self.session = poll.session
             self.search = PersonSearch(self.search.settings)
             self.sent_yaw = 0.0
             print("Policy (re)started: the search starts over.", flush=True)
-        frame = None
-        try:
-            tracks, width, height = observe()
-            frame = Frame(received, tracks, width, self.fx, self.cx)  # fetched after the poll, so no older than this
-        except (OSError, ValueError, HTTPException) as exc:
-            print(f"Camera unavailable: {exc}", file=sys.stderr)
         measured = poll.readings
         read_at = received - measured.age
         if not measured.age <= self.search.settings.stale_s:
@@ -122,7 +129,7 @@ class Brain:
             decision = Decision("camera_error", out.target_id)
         else:
             self.follower.target_id = out.target_id
-            decision = self.follower.update(tracks, width, height)
+            decision = follow()
         self.sent_yaw = decision.yaw
         return reply_to(packet, decision, out.head_yaw, out.head_pitch), decision
 

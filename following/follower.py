@@ -63,6 +63,15 @@ class Follower:
                 return Decision("calibrated", selected, offset, self.calibration_m)
             distance = self.calibration_m * self.reference_height / fraction
 
+        return self.from_measurement(selected, offset, distance)
+
+    def from_measurement(self, selected, offset, distance):
+        """Drive from a tracked person's normalized rightward offset and metric range."""
+        if not isfinite(offset) or abs(offset) > 1:
+            return Decision("invalid_offset", selected)
+        if (isinstance(distance, bool) or not isinstance(distance, Real)
+                or not isfinite(distance) or distance <= 0):
+            return Decision("range_unavailable", selected, offset)
         yaw = 0.0 if abs(offset) <= 0.08 else max(-0.30, min(0.30, -0.60 * offset))
         error = distance - self.goal_m
         vx = 0.0
