@@ -25,6 +25,7 @@ Then, depending on what you're doing:
 | Run the walk-forward example on the robot | [deploy/README.md](deploy/README.md) |
 | Send velocity commands to the policy at run time (follow controller input) | [deploy/README.md#dynamic-velocity-commands-booster8_dynamic_velocity](deploy/README.md#dynamic-velocity-commands-booster8_dynamic_velocity) |
 | What the policy observes, rewards, randomization | [docs/MDP.md](docs/MDP.md) |
+| Turn the head while the policy runs (look around) | [deploy/README.md#head-commands](deploy/README.md#head-commands) |
 | Detect and track people/objects in camera frames (YOLO + ByteTrack, off-board) | [perception/README.md](perception/README.md) |
 
 ## The walk-forward example
@@ -51,7 +52,8 @@ deploy/
   booster8_deploy/          booster_deploy tasks (symlink into booster_deploy/tasks/ on the lab machine)
     k1_policy.py              ONNX policy core shared by sim and robot (numpy + onnxruntime)
     velocity_command.py       dynamic command input: limits, timeout, stop, smoothing (numpy)
-  sim_walk_forward.py       ./b8 sim: MuJoCo check of a policy at a fixed forward speed, or --script commands
+    head_command.py           head command input and its path into the head joint targets (numpy)
+  sim_walk_forward.py       ./b8 sim: MuJoCo check of a policy at a fixed forward speed, or --script / --head-script commands
   tests/                    unit tests: ./b8 python -m unittest discover -s deploy/tests
 checkpoints/              deployable .onnx policies (+ README with what each one is)
 perception/               YOLO detection + ByteTrack, own uv env (not ./b8): Detector/Tracker API + b8-detect CLI

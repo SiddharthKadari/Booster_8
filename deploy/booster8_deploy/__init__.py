@@ -17,7 +17,8 @@ Booster_8 repo root (default: checkpoints/hw3_ckpt2_tall.onnx in Booster_8).
 
 booster8_dynamic_velocity runs the same policy with a command set at run time
 through a VelocityCommandInput (cfg.command_provider, or B8_SCRIPT="2:0,0,0; 5:0.3,0,0.3; 3:-"
-for a simulated provider, honored only with --mujoco); see "Dynamic velocity commands"
+for a simulated provider, honored only with --mujoco), and the head can be turned
+through a HeadCommandInput (cfg.head_provider); see "Dynamic velocity commands"
 in deploy/README.md.
 """
 import os
@@ -32,9 +33,10 @@ from booster_deploy.robots.k1 import K1_CFG
 from booster_deploy.utils.isaaclab.configclass import configclass
 from booster_deploy.utils.registry import register_task
 
+from .head_command import HeadCommandInput, HeadControl
 from .k1_policy import K1Policy, mjlab_to_booster_joint_name, projected_gravity, walk_forward_command
 from .velocity_command import (DEFAULT_LIMITS, DEFAULT_MAX_LIN_ACCEL, DEFAULT_MAX_YAW_ACCEL, DEFAULT_TIMEOUT_S,
-                               ScriptedProvider, VelocityCommandInput, parse_script)
+                               ScriptedProvider, VelocityCommandInput, WAITING, parse_script)
 
 # realpath: this folder is usually symlinked into booster_deploy/tasks/.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -91,7 +93,7 @@ class WalkForwardPolicy(Policy):
         self.step_count += 1
         command = self.command(t)
 
-        targets = self.policy.step(
+        targets = self.step_policy(
             data.root_ang_vel_b.cpu().numpy(),
             quat,
             data.joint_pos[self.index].cpu().numpy(),
@@ -100,6 +102,9 @@ class WalkForwardPolicy(Policy):
         )
         self.targets[self.index] = torch.from_numpy(targets)
         return self.targets.clone()
+
+    def step_policy(self, *observation):
+        return self.policy.step(*observation)
 
     def command(self, t):
         """(vx, vy, yaw rate) for the policy at t seconds
@@ -149,6 +154,9 @@ class DynamicVelocityPolicy(WalkForwardPolicy):
     cfg.command_provider(commands) is called once at construction (inside booster_deploy's
     inference process on the robot) to attach one; cfg.script feeds a simulated provider
     instead, in booster_deploy's MuJoCo only unless cfg.allow_script_on_robot.
+
+    Head commands work the same way: `policy.head.set(head_yaw, head_pitch)`, attached with
+    cfg.head_provider(head). Until the first one, the head belongs to the walking policy.
     """
 
     def __init__(self, cfg, controller: BaseController):
@@ -167,17 +175,34 @@ class DynamicVelocityPolicy(WalkForwardPolicy):
             self.script = ScriptedProvider(parse_script(cfg.script), controller.cfg.policy_dt)
         if cfg.command_provider is not None:
             cfg.command_provider(self.commands)
+        self.head = HeadCommandInput()
+        self.head_control = HeadControl(self.policy, self.head)
+        if cfg.head_provider is not None:
+            cfg.head_provider(self.head)
         source = f"simulated script '{cfg.script}'" if self.script else (
             "command_provider" if cfg.command_provider is not None else "none (stands still)")
         print(f"Dynamic velocity commands: source {source}, timeout {cfg.command_timeout_s} s, "
               f"limits vx [-{self.commands.vx_backward_max}, {self.commands.vx_forward_max}] m/s, "
               f"vy ±{self.commands.vy_max} m/s, yaw ±{self.commands.yaw_rate_max} rad/s")
+        print(f"Head commands: source {'none' if cfg.head_provider is None else 'head_provider'}, timeout "
+              f"{self.head.timeout_s} s, limits yaw ±{self.head.yaw_max} rad, "
+              f"pitch [{self.head.pitch_min}, {self.head.pitch_max}] rad, {self.head.max_rate} rad/s")
         self.last_report = None
+        self.last_head_status = WAITING
 
     def reset(self):
         super().reset()
         self.commands.reset()
+        self.head_control.reset()
         self.last_report = None
+        self.last_head_status = WAITING
+
+    def step_policy(self, *observation):
+        targets = self.head_control.step(self.controller.cfg.policy_dt, *observation)
+        if self.head.status != self.last_head_status:
+            print(f"\nhead input {self.head.status}")
+            self.last_head_status = self.head.status
+        return targets
 
     def command(self, t):
         if self.script is not None:
@@ -217,6 +242,8 @@ class DynamicVelocityPolicyCfg(PolicyCfg):
     max_yaw_accel: float = DEFAULT_MAX_YAW_ACCEL
     # Called once as command_provider(VelocityCommandInput) when the policy is built.
     command_provider: Callable | None = None
+    # Called once as head_provider(HeadCommandInput) when the policy is built.
+    head_provider: Callable | None = None
     # Simulated provider for testing, e.g. "2:0,0,0; 5:0.3,0,0; 5:0,0,0.5; 3:-" (see velocity_command.parse_script).
     script: str = os.environ.get("B8_SCRIPT", "")
     # The script moves the robot open-loop, so it is ignored outside booster_deploy's MuJoCo. Only a

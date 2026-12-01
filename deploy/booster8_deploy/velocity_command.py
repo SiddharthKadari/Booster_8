@@ -113,23 +113,24 @@ class VelocityCommandInput:
         return self.command.copy()
 
 
-def parse_script(text):
+def parse_script(text, names=("vx", "vy", "yaw_rate")):
     """"2:0,0,0; 4:0.3,0,0; 3:-" -> [(2.0, (0, 0, 0)), (4.0, (0.3, 0, 0)), (3.0, None)].
 
     Each segment is "<seconds>:<vx>,<vy>,<yaw_rate>"; "-" means the provider sends nothing
-    (to exercise the timeout).
+    (to exercise the timeout). names: the values of one command (head scripts have two).
     """
     segments = []
+    example = ",".join(f"<{name}>" for name in names)
     for part in filter(None, (p.strip() for p in text.split(";"))):
         try:
             seconds, values = part.split(":")
             seconds = float(seconds)
             command = None if values.strip() == "-" else tuple(float(v) for v in values.split(","))
-            if not (math.isfinite(seconds) and seconds > 0) or (command is not None and len(command) != 3):
+            if not (math.isfinite(seconds) and seconds > 0) or (command is not None and len(command) != len(names)):
                 raise ValueError
         except ValueError:
             raise ValueError(
-                f"bad script segment {part!r}; expected '<seconds>:<vx>,<vy>,<yaw_rate>' or '<seconds>:-'") from None
+                f"bad script segment {part!r}; expected '<seconds>:{example}' or '<seconds>:-'") from None
         segments.append((seconds, command))
     if not segments:
         raise ValueError("empty command script")
@@ -137,7 +138,7 @@ def parse_script(text):
 
 
 def scripted_command(t, segments):
-    """Command the simulated provider sends at time t: a 3-tuple, or None (send nothing, also after the end)."""
+    """Command the simulated provider sends at time t: a tuple of values, or None (send nothing, also after the end)."""
     for seconds, command in segments:
         if t < seconds:
             return command
@@ -149,7 +150,8 @@ class ScriptedProvider:
     """Simulated follow controller: calls commands.set() from a parse_script() timeline at rate_hz.
 
     Driven by policy-step time, so `./b8 sim --script` and the booster8_dynamic_velocity
-    task send the same commands at the same rate.
+    task send the same commands at the same rate. `commands` may be any input whose set()
+    takes one segment's values (`./b8 sim --head-script` passes a HeadCommandInput).
     """
 
     def __init__(self, segments, policy_dt, rate_hz=SCRIPT_RATE_HZ):
