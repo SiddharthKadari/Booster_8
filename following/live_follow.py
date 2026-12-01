@@ -1,11 +1,11 @@
-"""Perception and decision side of K1 live following. Use with the team's /stream.mjpg endpoint.
+"""Perception and decision side of K1 live following. Reads the head camera's ROS 2 topic.
 
-Runs on the robot next to the camera relay and the policy. The search
+Runs on the robot next to the policy. The search
 (booster8_perception/search.py) decides who to follow and when to look around,
 and Follower how to walk while it tracks someone. See LIVE.md.
 """
 import argparse
-from email.parser import BytesHeaderParser
+import atexit
 from http.client import HTTPException
 import math
 import socket
@@ -13,7 +13,6 @@ import sys
 import threading
 import time
 from pathlib import Path
-from urllib.request import urlopen
 
 from follower import Decision, Follower
 
@@ -27,32 +26,69 @@ sys.path.insert(0, str(HERE.parent / "perception"))
 from booster8_perception.search import Frame, PersonSearch, State
 
 
-def next_relay_jpeg(url, timeout=WINDOW):
-    # The first part can be cached. The team's relay waits for a higher frame sequence
-    # before writing its second part. Opening after the poll also avoids a buffered backlog.
-    with urlopen(url, timeout=timeout) as stream:
-        if stream.headers.get_param("boundary") != "b8frame":
-            raise ValueError("expected Booster_8 /stream.mjpg")
-        for _ in range(2):
-            if stream.readline(128).strip() != b"--b8frame":
-                raise ValueError("missing b8frame boundary")
-            header = bytearray()
-            while len(header) < 1024:
-                line = stream.readline(256)
-                if line == b"\r\n":
-                    break
-                if not line:
-                    raise ValueError("incomplete relay header")
-                header.extend(line)
-            else:
-                raise ValueError("oversized relay header")
-            length = int(BytesHeaderParser().parsebytes(header)["Content-Length"])
-            if not 0 < length <= 4_000_000:
-                raise ValueError("invalid JPEG size")
-            data = stream.read(length)
-            if len(data) != length or stream.read(2) != b"\r\n":
-                raise ValueError("incomplete relay frame")
-        return data
+class HeadCamera:
+    """Newest sensor_msgs/Image of a ROS 2 topic, received in a background thread."""
+
+    def __init__(self, topic):
+        import rclpy  # lazy: the module has to import without ROS
+        from rclpy.executors import ExternalShutdownException
+        from rclpy.qos import QoSProfile, qos_profile_sensor_data as sensor
+        from rclpy.signals import SignalHandlerOptions
+        from sensor_msgs.msg import Image
+
+        self.topic = topic
+        self.arrived = threading.Condition()
+        self.sequence, self.msg = 0, None
+        rclpy.init(signal_handler_options=SignalHandlerOptions.NO)  # Ctrl-C stays with the main program
+        node = rclpy.create_node("b8_live_follow")
+        qos = QoSProfile(history=sensor.history, depth=1, reliability=sensor.reliability, durability=sensor.durability)
+        node.create_subscription(Image, topic, self.store, qos)
+
+        def spin():
+            try:
+                rclpy.spin(node)
+            except ExternalShutdownException:
+                pass
+
+        thread = threading.Thread(target=spin, daemon=True)
+        thread.start()
+
+        def close():
+            rclpy.try_shutdown()
+            thread.join(1)
+        atexit.register(close)
+
+    def store(self, msg):
+        with self.arrived:
+            self.msg = msg
+            self.sequence += 1
+            self.arrived.notify_all()
+
+    def next_image(self, timeout=WINDOW):
+        """A message that arrives after this call, never a stored one."""
+        with self.arrived:
+            before = self.sequence
+            if not self.arrived.wait_for(lambda: self.sequence > before, timeout):
+                raise TimeoutError(f"no new image on {self.topic} within {timeout} s")
+            return self.msg
+
+
+def image_to_bgr(msg):
+    """sensor_msgs/Image -> HxWx3 BGR array, without cv_bridge."""
+    import cv2
+    import numpy as np
+
+    height, width, encoding = msg.height, msg.width, msg.encoding.lower()
+    if encoding not in ("nv12", "bgr8", "rgb8"):
+        raise ValueError(f"unsupported image encoding {msg.encoding!r}")
+    data = np.frombuffer(msg.data, dtype=np.uint8)
+    if encoding == "nv12":  # full-res Y plane, then a half-height interleaved UV plane
+        if not height or not width or height % 2 or width % 2 or msg.step < width:
+            raise ValueError(f"invalid nv12 image: {width}x{height}, step {msg.step}")
+        yuv = data.reshape(height * 3 // 2, msg.step)[:, :width]
+        return cv2.cvtColor(np.ascontiguousarray(yuv), cv2.COLOR_YUV2BGR_NV12)
+    pixels = data.reshape(height, msg.step)[:, :width * 3].reshape(height, width, 3)
+    return np.ascontiguousarray(pixels[:, :, ::-1] if encoding == "rgb8" else pixels)
 
 
 def next_poll(sock, policy_ip):
@@ -166,8 +202,8 @@ def positive(text):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("url", nargs="?", default="http://127.0.0.1:8080/stream.mjpg",
-                        help="head camera relay URL ending in /stream.mjpg (default %(default)s)")
+    parser.add_argument("--topic", default="/boostercamera/head/rgb",
+                        help="head camera sensor_msgs/Image topic (default %(default)s)")
     parser.add_argument("--policy-ip", default="127.0.0.1",
                         help="source IPv4 address of the policy host (default %(default)s)")
     parser.add_argument("--bind", default="127.0.0.1", help="IPv4 address to listen on (default %(default)s)")
@@ -176,25 +212,26 @@ def main(argv=None):
     parser.add_argument("--device", default=None)
     parser.add_argument("--goal-m", required=True, type=positive, help="desired following distance in meters")
     parser.add_argument("--fx", required=True, type=positive,
-                        help="camera focal length in pixels at the streamed image width (see LIVE.md)")
+                        help="camera focal length in pixels, camera_info k[0] (see LIVE.md)")
     parser.add_argument("--cx", type=positive,
-                        help="camera center column in pixels at the streamed image width (default: the middle)")
+                        help="camera center column in pixels, camera_info k[2] (default: the middle)")
     args = parser.parse_args(argv)
 
     from booster8_perception import Detector, Tracker, TRACK_CONF
-    import cv2
-    import numpy as np
 
     policy_ip = socket.gethostbyname(args.policy_ip)
     detector = Detector(args.model, conf=TRACK_CONF, classes=["person"], device=args.device)
     tracker = Tracker()
     follower = Follower(goal_m=args.goal_m)
 
+    camera = HeadCamera(args.topic)
+    try:
+        camera.next_image(timeout=10.0)  # ROS discovery
+    except TimeoutError as exc:
+        sys.exit(f"Camera not found: {exc}. Is the topic right, and publishing?")
+
     def observe():
-        jpeg = next_relay_jpeg(args.url)
-        frame = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
-        if frame is None:
-            raise ValueError("could not decode relay frame")
+        frame = image_to_bgr(camera.next_image())
         detections = detector.detect(frame)
         return tracker.update(detections, frame), frame.shape[1], frame.shape[0]
 

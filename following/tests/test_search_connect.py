@@ -408,7 +408,8 @@ class MainTest(unittest.TestCase):
 
     def run_main(self, steps, stdin=""):
         """steps: called in place of each next_poll; main() ends when they run out."""
-        jpeg = cv2.imencode(".jpg", np.zeros((HEIGHT, WIDTH, 3), np.uint8))[1].tobytes()
+        image = SimpleNamespace(encoding="bgr8", height=HEIGHT, width=WIDTH, step=WIDTH * 3,
+                                data=bytes(HEIGHT * WIDTH * 3))
         self.resets = []
         real_reset = PersonSearch.reset
 
@@ -432,11 +433,12 @@ class MainTest(unittest.TestCase):
         self.addCleanup(os.close, read)
         argv = ["--port", "0", "--goal-m", "1.5", "--fx", "480"]
         with mock.patch("booster8_perception.Detector"), mock.patch("booster8_perception.Tracker") as tracker, \
-                mock.patch("builtins.input"), mock.patch("live_follow.next_relay_jpeg", return_value=jpeg) as fetch, \
+                mock.patch("builtins.input"), mock.patch("live_follow.HeadCamera") as camera, \
                 mock.patch("live_follow.next_poll", poll), mock.patch.object(PersonSearch, "reset", reset), \
                 mock.patch("live_follow.open", lambda fd, **kw: real_open(read, **kw), create=True):
             tracker.return_value.update.return_value = [box(320, 300, 1)]
-            self.fetch = fetch
+            self.camera, self.fetch = camera, camera.return_value.next_image
+            self.fetch.return_value = image
             with contextlib.redirect_stdout(io.StringIO()) as out, \
                     contextlib.redirect_stderr(io.StringIO()), self.assertRaises(KeyboardInterrupt):
                 live_follow.main(argv)
@@ -445,9 +447,9 @@ class MainTest(unittest.TestCase):
     def packet(self):
         return REQUEST.pack(ASK, bytes(16), b"session1", *STILL), ("127.0.0.1", 9)
 
-    def test_default_addresses_are_loopback(self):
+    def test_default_camera_topic(self):
         self.run_main([self.packet()])
-        self.assertEqual(self.fetch.call_args[0], ("http://127.0.0.1:8080/stream.mjpg",))
+        self.assertEqual(self.camera.call_args[0], ("/boostercamera/head/rgb",))
 
     def test_no_terminal(self):
         out = self.run_main([self.packet()] * 5)

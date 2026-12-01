@@ -1,15 +1,13 @@
 """Hardware-free tests of the real wire protocol and the team's command input."""
-import http.server
 from pathlib import Path
 import socket
 import sys
-import threading
 import unittest
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "following"), str(ROOT / "deploy/booster8_deploy")]
-from live_follow import next_poll, next_relay_jpeg
+from live_follow import next_poll
 from protocol import PolicyLink, Readings, REPLY, ANSWER, WINDOW, parse_poll, reply_to
 from follower import Follower, Decision
 from head_command import HeadCommandInput
@@ -83,23 +81,3 @@ class LiveBridgeTest(unittest.TestCase):
         self.sender.sendto(REPLY.pack(ANSWER, parse_poll(request).nonce, float("nan"), .1, 0., 0.), addr)
         self.tick()
         self.assertEqual(self.cmd.status, "stopped")
-
-    def test_first_cached_frame_skipped(self):
-        class Camera(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                self.send_response(200)
-                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=b8frame")
-                self.end_headers()
-                for jpeg in (b"cached", b"fresh"):
-                    self.wfile.write(b"--b8frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                                     + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
-            def log_message(self, *args):
-                pass
-
-        with http.server.HTTPServer(("127.0.0.1", 0), Camera) as server:
-            thread = threading.Thread(target=server.handle_request, daemon=True)
-            thread.start()
-            try:
-                self.assertEqual(next_relay_jpeg(f"http://127.0.0.1:{server.server_port}/stream.mjpg"), b"fresh")
-            finally:
-                thread.join(timeout=2)
