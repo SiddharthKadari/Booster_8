@@ -141,10 +141,6 @@ def run_boosteros(camera, sink, stop):
 def ros_image_to_array(msg):
     """sensor_msgs/Image -> (HxWxC uint8 array, is_rgb) without cv_bridge."""
     enc = msg.encoding.lower()
-    if enc == "nv12":  # full-res Y plane, then a half-height interleaved UV plane
-        rows = np.frombuffer(bytes(msg.data), dtype=np.uint8).reshape(msg.height * 3 // 2, msg.step)
-        yuv = np.ascontiguousarray(rows[:, : msg.width])
-        return cv2.cvtColor(yuv, cv2.COLOR_YUV2BGR_NV12), False
     channels = {"rgb8": 3, "bgr8": 3, "rgba8": 4, "bgra8": 4, "mono8": 1, "8uc1": 1, "8uc3": 3}.get(enc)
     if channels is None:
         raise ValueError(f"unsupported image encoding {msg.encoding!r}")
