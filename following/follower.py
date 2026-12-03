@@ -22,7 +22,7 @@ class Decision:
 
 
 class Follower:
-    def __init__(self, calibration_m=None, goal_m=1.0, target_id=None, allow_reverse=False):
+    def __init__(self, calibration_m=None, goal_m=1.0, target_id=None, allow_reverse=False, max_vx=0.20):
         if not isfinite(goal_m) or goal_m <= 0 or (
             calibration_m is not None and (not isfinite(calibration_m) or calibration_m <= 0)
         ):
@@ -31,6 +31,7 @@ class Follower:
         self.goal_m = goal_m
         self.target_id = target_id
         self.allow_reverse = allow_reverse
+        self.max_vx = max_vx  # forward speed limit, m/s; the operator console lowers it
         self.reference_height = None
 
     def update(self, tracks, width, height):
@@ -78,7 +79,7 @@ class Follower:
         if abs(offset) >= 0.45:
             state = "turn_first"
         elif error > 0.10:
-            vx = min(0.20, 0.5 * (error - 0.10))
+            vx = min(self.max_vx, 0.5 * (error - 0.10))
             state = "approach"
         elif error < -0.10:
             state = "too_close"

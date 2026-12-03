@@ -181,6 +181,15 @@ class PersonSearch:
         self._start_new_search()
         self._clear_sightings()
 
+    def select(self, track_id):
+        """Operator call: follow this track ID now, in Track, without searching first.
+
+        Starts over like reset(). If the person is missing, Track goes on to Coast and Wait as usual.
+        """
+        self.reset()
+        self._target_id = track_id
+        self._enter(State.TRACK)
+
     def step(self, now, *, frame, head_yaw, head_pitch, joint_time, body_yaw, body_time, track_yaw_rate=0.0):
         """Advance to time `now`.
 
