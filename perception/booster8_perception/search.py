@@ -39,6 +39,7 @@ class State(Enum):
 class SearchSettings:
     coast_s: float = 0.5  # a person missing this long (frame time) counts as lost
     search_delay_s: float = 10.0  # time since the person was last seen before searching
+    lost_target_head_delay_s: float = 2.5  # time since the person was last seen before the head is centered
     budget_s: float = 90.0  # overall search time before giving up
     stale_s: float = 0.5  # older frames or joint/body readings stop everything
 
@@ -373,7 +374,8 @@ class PersonSearch:
             self._enter(State.WAIT)
         if self.state is State.FOUND and self._missing() > s.coast_s:
             self._enter(self._found_resume)  # budget and turns kept
-        if self.state is State.WAIT and self._missing() >= s.search_delay_s:
+        head_delay = s.search_delay_s if self._target_id is None else s.lost_target_head_delay_s
+        if self.state is State.WAIT and self._missing() >= head_delay:
             if self._search_start is None:
                 self._search_start = self._clock
             self._enter(State.HEAD_SEARCH)
@@ -423,7 +425,7 @@ class PersonSearch:
         s = self.settings
         self._elapsed += dt
         if self._phase == "center":
-            if self._head_centered(head_yaw, head_pitch):
+            if self._missing() >= s.search_delay_s and self._head_centered(head_yaw, head_pitch):
                 self._phase = "turn"
                 self._turns += 1
         elif self._phase == "turn":
