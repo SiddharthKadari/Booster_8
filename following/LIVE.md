@@ -12,6 +12,7 @@ policy        (booster_deploy task booster8_live_follow): walking policy with ve
 ```
 
 * **The robot follows anyone it detects.** It cannot tell people apart, so after losing someone it may follow a different person.
+  With `--controller` on the brain, it follows only the person the operator confirms instead, and stands when it loses them: see [CONTROLLER.md](CONTROLLER.md).
 * When it has not seen the person for 10 s it looks around, turns its body and looks again, for at most 90 s. Then it gives up and stands until the operator types `r` and Enter in the brain's terminal. States and timing: [perception/README.md](../perception/README.md#looking-for-a-lost-person).
 * The head moves only while the body stands, with one exception: it recenters while the body turns toward a person it has found.
 * A gradual stop is not an emergency stop. Nothing here avoids obstacles. Keep the area around the robot clear, also behind it and to its sides: it turns.

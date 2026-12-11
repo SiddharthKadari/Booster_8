@@ -222,7 +222,21 @@ def main(argv=None):
                         help="camera focal length in pixels, camera_info k[0] (see LIVE.md)")
     parser.add_argument("--cx", type=positive,
                         help="camera center column in pixels, camera_info k[2] (default: the middle)")
+    parser.add_argument("--controller", choices=["keyboard"],
+                        help="follow only whom the operator confirms, with a pad emulated by this terminal's "
+                             "keys (see CONTROLLER.md); default: follow anyone, as before")
+    parser.add_argument("--bindings", default="",
+                        help='controller bindings to change, e.g. "STOP=BACK,RS; CANCEL=DPAD_LEFT" (CONTROLLER.md)')
     args = parser.parse_args(argv)
+    if args.controller:
+        from controller_input import ControllerInput, XBOX, check_bindings, parse_bindings
+        try:
+            bindings = parse_bindings(args.bindings)
+            check_bindings(bindings, XBOX)  # the keyboard has every position an Xbox-layout pad has
+        except ValueError as exc:
+            parser.error(str(exc))
+        if not 1.0 <= args.goal_m <= 3.0:
+            parser.error("--goal-m must be within 1.0 .. 3.0 m with --controller (the console adjusts it there)")
 
     from booster8_perception import Detector, Tracker, TRACK_CONF
 
@@ -242,20 +256,29 @@ def main(argv=None):
         detections = detector.detect(frame)
         return tracker.update(detections, frame), frame.shape[1], frame.shape[0]
 
-    print("Waiting for one tracked person with a valid perception distance_m ...", flush=True)
-    while True:
-        ready = follower.update(*observe())
-        if ready.range_est_m is not None:
-            break
-    input(f"Perception ready: ID {ready.target_id} at {ready.range_est_m:.2f} m. "
-          "Press Enter to start the person search. ")
-    brain = Brain(follower, args.fx, args.cx)
     reset_requested = threading.Event()
-    start_operator_input(reset_requested)
+    if args.controller:
+        from keyboard_controller import KeyboardController, help_text
+        from operator_console import ControllerBrain
+        controller = ControllerInput(bindings)
+        input("Camera ready. The robot stands until you choose and confirm a person. Press Enter to start. ")
+        brain = ControllerBrain(follower, args.fx, args.cx, controller=controller)
+        print("Controller keys:\n" + help_text(bindings), flush=True)
+        KeyboardController(controller).start(threading.Event())
+    else:
+        print("Waiting for one tracked person with a valid perception distance_m ...", flush=True)
+        while True:
+            ready = follower.update(*observe())
+            if ready.range_est_m is not None:
+                break
+        input(f"Perception ready: ID {ready.target_id} at {ready.range_est_m:.2f} m. "
+              "Press Enter to start the person search. ")
+        brain = Brain(follower, args.fx, args.cx)
+        start_operator_input(reset_requested)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind((args.bind, args.port))
-        print(f"Listening on {sock.getsockname()} for policy {policy_ip}. Type r and Enter to start the search over.",
-              flush=True)
+        hint = "" if args.controller else " Type r and Enter to start the search over."
+        print(f"Listening on {sock.getsockname()} for policy {policy_ip}.{hint}", flush=True)
         while True:
             poll = next_poll(sock, policy_ip)
             if poll is None:

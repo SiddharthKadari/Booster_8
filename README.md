@@ -29,6 +29,7 @@ Then, depending on what you're doing:
 | Detect and track people/objects in camera frames (YOLO + ByteTrack, off-board) | [perception/README.md](perception/README.md) |
 | Look around for a lost person (search logic) | [perception/README.md#looking-for-a-lost-person](perception/README.md#looking-for-a-lost-person) |
 | Follow a person and look around for a lost one, all on the robot | [following/LIVE.md](following/LIVE.md) |
+| Choose whom to follow, pause, stop, drive by hand from a game controller | [following/CONTROLLER.md](following/CONTROLLER.md) |
 
 ## The walk-forward example
 
@@ -40,6 +41,39 @@ and on the robot. Lab steps are in [deploy/README.md](deploy/README.md).
 `booster8_dynamic_velocity` runs the same policy with a command that a
 follow controller sets at run time (limits, timeout, stop); try it with
 `./b8 sim <onnx> --script "2:0,0,0; 5:0.3,0,0.3; 3:-"`.
+
+## Controller integration
+
+With `--controller`, the live follower follows only the person the operator picks
+on a game controller, and the robot stands until that person is confirmed.
+Buttons are bound by position, so the same bindings work on the Booster remote,
+Xbox/GameSir and PlayStation pads. Every binding can be changed with `--bindings`.
+
+| Position | Action | Position | Action |
+|---|---|---|---|
+| FACE_TOP | start tracking (select; rearms after a stop) | LB / RB | previous / next visible person ID |
+| FACE_RIGHT | confirm the person and follow | LT / RT | speed limit -/+ 0.02 m/s (LT acts on release) |
+| FACE_LEFT | cancel the target | DPAD_UP / DOWN | following distance +/- 0.1 m |
+| FACE_BOTTOM | pause / resume | BACK (minus) | **software safety stop** (latched) |
+| START (plus) | manual / automatic | left / right stick | manual: walk and turn / head |
+
+What it does:
+- Selection cycles through the visible person IDs only.
+- It never switches to another person by itself.
+- Losing the target, cancel, pause, a disconnected pad and a policy restart all stand the robot still. None of them resumes motion without the operator.
+- The speed limit starts at 0.10 m/s. The existing 0.20 m/s cap and every policy-side check are unchanged.
+- The robot's LT + minus/plus combinations and booster_deploy's startup buttons go first.
+- The UDP protocol is unchanged.
+
+Try it without a robot (keyboard as the pad, made-up people, the real link):
+
+```bash
+python3 following/controller_demo.py
+```
+
+**Pending:** physical controller integration (no pad is read yet; the keyboard
+stands in) and all testing on the real robot. Mapping, conflicts, safety behavior
+and the hardware checks still to do: [following/CONTROLLER.md](following/CONTROLLER.md).
 
 ## Layout
 
@@ -59,7 +93,7 @@ deploy/
   tests/                    unit tests: ./b8 python -m unittest discover -s deploy/tests
 checkpoints/              deployable .onnx policies (+ README with what each one is)
 perception/               YOLO detection + ByteTrack + lost-person search, own uv env (not ./b8): Python API + b8-detect CLI
-following/                person follower, its live link to the policy (brain + booster8_live_follow task), tests
+following/                person follower, its live link to the policy (brain + booster8_live_follow task), operator controller, tests
 scripts/                  sbatch templates (DeltaAI/Delta), job/usage helpers, export_onnx.py
 docs/                     setup, training, MDP reference
 vendor/booster_mjlab/     pinned K1 simulator + PPO (from the course repo; do not edit; see PROVENANCE.md)
